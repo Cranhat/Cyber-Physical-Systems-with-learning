@@ -31,6 +31,9 @@ Robot sends in a loop (about 20 Hz): responses, state, lidar, velocity, angle.
 Packets follow each other with no separator.
 
 
+ROBOT -> PC
+----------------------------
+Every loop (~50 ms) the robot writes, without extra framing:
 
 RESPONSE binary packet protocol (after every finished or rejected request):
 
