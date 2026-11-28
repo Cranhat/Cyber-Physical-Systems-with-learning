@@ -4,6 +4,7 @@
 #include "Config.hpp"
 #include "freertos/task.h"
 #include "esp_timer.h"
+#include <bit>
 #include <cstring>
 
 using namespace config;
@@ -18,10 +19,11 @@ namespace
     }
 }
 
-MotionEstimator::MotionEstimator(Accelerometer &accelerometer, Encoder &leftEncoder, Encoder &rightEncoder)
+MotionEstimator::MotionEstimator(Accelerometer &accelerometer, Encoder &leftEncoder, Encoder &rightEncoder, ConfigurationReader &configReader)
     : accelerometer(accelerometer),
       leftEncoder(leftEncoder),
       rightEncoder(rightEncoder),
+      wheelTrack(std::bit_cast<float>(configReader.get("wheelTrack"))),
       headingFilter(q_angle, q_gyroBias, r_angle, p_gyroBias),
       velocityFilter(q_velocity, q_accelBias, r_velocity, p_accelBias),
       newEstimate(xSemaphoreCreateBinary())

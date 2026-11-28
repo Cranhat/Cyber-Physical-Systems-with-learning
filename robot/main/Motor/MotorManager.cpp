@@ -5,6 +5,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include <algorithm>
+#include <bit>
 #include <stdio.h>
 
 using namespace config;
@@ -18,8 +19,8 @@ namespace
     class Ramp
     {
     public:
-        explicit Ramp(PowerMode powerMode)
-            : maxDuty(static_cast<float>(powerMode)), lastStepTime(xTaskGetTickCount())
+        Ramp(PowerMode powerMode, int rampSteps)
+            : maxDuty(static_cast<float>(powerMode)), rampSteps(rampSteps), lastStepTime(xTaskGetTickCount())
         {
         }
 
@@ -35,13 +36,26 @@ namespace
 
     private:
         const float maxDuty;
+        const int rampSteps;
         int step{0};
         TickType_t lastStepTime;
     };
 }
 
-MotorManager::MotorManager(MotionEstimator &motionEstimator)
-    : motionEstimator(motionEstimator)
+MotorManager::MotorManager(MotionEstimator &motionEstimator, ConfigurationReader &configReader)
+    : motionEstimator(motionEstimator),
+      rampSteps(static_cast<int>(configReader.get("rampSteps"))),
+      Kp_sync(std::bit_cast<float>(configReader.get("Kp_sync"))),
+      Ki_sync(std::bit_cast<float>(configReader.get("Ki_sync"))),
+      Kd_sync(std::bit_cast<float>(configReader.get("Kd_sync"))),
+      maxSyncDuty(std::bit_cast<float>(configReader.get("maxSyncDuty"))),
+      Kp_position(std::bit_cast<float>(configReader.get("Kp_position"))),
+      Kp_rotationBrake(std::bit_cast<float>(configReader.get("Kp_rotBrake"))),
+      Kp_rotation(std::bit_cast<float>(configReader.get("Kp_rotation"))),
+      Ki_rotation(std::bit_cast<float>(configReader.get("Ki_rotation"))),
+      Kd_rotation(std::bit_cast<float>(configReader.get("Kd_rotation"))),
+      Kp_balance(std::bit_cast<float>(configReader.get("Kp_balance"))),
+      maxBalanceDuty(std::bit_cast<float>(configReader.get("maxBalanceDuty")))
 {
 }
 
@@ -111,7 +125,7 @@ bool MotorManager::rotateForAngle(float angleInDegrees, PowerMode powerMode)
     // Used only inside settleZone, so its integral does not grow during the long saturated part
     Pid headingPid{Kp_rotation, Ki_rotation, Kd_rotation, maxDuty, controlDt};
     bool settling = false;
-    Ramp ramp{powerMode};
+    Ramp ramp{powerMode, rampSteps};
     int settledSamples = 0;
     float elapsed = 0.0f;
     bool cancelled = false;
@@ -224,7 +238,7 @@ bool MotorManager::driveToTargets(PowerMode powerMode)
     // so robot drives straight and both wheels reach their targets together
     Pid syncPid{Kp_sync, Ki_sync, Kd_sync, maxSyncDuty, moveDt};
 
-    Ramp ramp{powerMode};
+    Ramp ramp{powerMode, rampSteps};
     float elapsed = 0.0f;
     TickType_t lastWakeTime = xTaskGetTickCount();
     bool cancelled = false;

@@ -1,6 +1,11 @@
 #include "DataExchanger.hpp"
-#include "Uart/Uart.hpp"
 
+#include "esp_wifi.h"
+#include "esp_log.h"
+#include "esp_netif.h"
+#include "esp_event.h"
+#include "lwip/sockets.h"
+#include "nvs_flash.h"
 #include <cerrno>
 
 #define WIFI_CONNECTED_BIT BIT0

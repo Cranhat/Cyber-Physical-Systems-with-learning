@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <map>
 #include "driver/gpio.h"
+#include "ConfigurationReader/ConfigurationReader.hh"
 #include "Kalman/MotionEstimator.hpp"
 #include "Motor/Motor.hpp"
 #include "Motor/Encoder.hpp"
@@ -45,7 +46,7 @@ Both encoders must count up when robot drives forward.
 class MotorManager
 {
 public:
-    MotorManager(MotionEstimator &motionEstimator);
+    MotorManager(MotionEstimator &motionEstimator, ConfigurationReader &configReader);
 
     Motor operator[](const int motorNumber)
     {
@@ -66,6 +67,19 @@ public:
 
 private:
     MotionEstimator &motionEstimator;
+    const int rampSteps; // steps of duty ramp at move start
+    // Controller gains, see defaultConfig.hh
+    const float Kp_sync;
+    const float Ki_sync;
+    const float Kd_sync;
+    const float maxSyncDuty;
+    const float Kp_position;
+    const float Kp_rotationBrake;
+    const float Kp_rotation;
+    const float Ki_rotation;
+    const float Kd_rotation;
+    const float Kp_balance;
+    const float maxBalanceDuty;
     std::map<int, Motor> motors;
     std::map<int, int64_t> targetTicks; 
     float targetHeading{0.0f}; // heading robot should have, since boot (rad, clockwise positive)

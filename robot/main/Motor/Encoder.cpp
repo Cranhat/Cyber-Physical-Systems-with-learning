@@ -2,7 +2,7 @@
 #include <cmath>
 #include <driver/gpio.h>
 
-#define PI 3.14
+#define PI 3.1415926535
 
 Encoder::Encoder(const uint8_t encoderNumber, const uint16_t ppr, const gpio_num_t channelA, const gpio_num_t channelB, const float wheelRadius, const float tickCorrection)
     : encoderNumber(encoderNumber), ppr(ppr), channelA(channelA), channelB(channelB), wheelRadius(wheelRadius), tickCorrection(tickCorrection)

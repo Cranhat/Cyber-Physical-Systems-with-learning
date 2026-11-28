@@ -1,3 +1,4 @@
+#include "ConfigurationReader/ConfigurationReader.hh"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_system.h"
@@ -28,6 +29,26 @@ extern "C"
     void app_main(void);
 }
 
+namespace 
+{
+
+float to_float(uint32_t value)
+{
+    return std::bit_cast<float>(value);
+}
+
+uint16_t to_uint16t(uint32_t value)
+{
+    return static_cast<uint16_t>(value);
+}
+
+uint8_t to_uint8t(uint32_t value)
+{
+    return static_cast<uint8_t>(value);
+}
+
+
+}
 void app_main()
 {
     vTaskDelay(5000 / portTICK_PERIOD_MS);
@@ -48,15 +69,20 @@ void app_main()
 
     gpio_install_isr_service(0);
 
-    static Encoder encoderLeft(1, 7, GPIO_NUM_1, GPIO_NUM_2, 0.016, 50.0F / 50.0F); // motor 1 {10, 11}, encoders A - 1, B - 2
+    static ConfigurationReader reader;
+    reader.readConfig();
+
+    const auto leftWheelRadius = to_float(reader.get("leftWheelRadius"));
+    static Encoder encoderLeft(1, 7, GPIO_NUM_1, GPIO_NUM_2, leftWheelRadius, 50.0F / 50.0F); // motor 1 {10, 11}, encoders A - 1, B - 2
     static Motor motorLeft(GPIO_NUM_11, GPIO_NUM_10, encoderLeft, pwm);             // Motor 1
 
+    const auto rightWheelRadius = to_float(reader.get("rightWheelRadius"));
     // Right motor is mirrored, so channels are swapped to count positive when driving forward
-    static Encoder encoderRight(2, 7, GPIO_NUM_5, GPIO_NUM_4, 0.016, 50.0F / 50.0F); // motor 2 {12, 13}, encoders A - 5, B - 4
+    static Encoder encoderRight(2, 7, GPIO_NUM_5, GPIO_NUM_4, rightWheelRadius, 50.0F / 50.0F); // motor 2 {12, 13}, encoders A - 5, B - 4
     static Motor motorRight(GPIO_NUM_12, GPIO_NUM_13, encoderRight, pwm);            // Motor 2
 
-    static MotionEstimator motionEstimator{accelerometer, encoderLeft, encoderRight};
-    static MotorManager motorManager{motionEstimator};
+    static MotionEstimator motionEstimator{accelerometer, encoderLeft, encoderRight, reader};
+    static MotorManager motorManager{motionEstimator, reader};
     motorManager.addMotor(config::leftMotor, motorLeft);
     motorManager.addMotor(config::rightMotor, motorRight);
 
@@ -81,7 +107,7 @@ void app_main()
     }
     if (sensorTest)
     {
-        tests::sensors(accelerometer, encoderLeft, encoderRight);
+        tests::sensors(accelerometer, encoderLeft, encoderRight, reader);
     }
     if (rotationTest)
     {

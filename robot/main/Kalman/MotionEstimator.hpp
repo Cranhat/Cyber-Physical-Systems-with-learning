@@ -5,6 +5,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "Accelerometer/Accelerometer.hpp"
+#include "ConfigurationReader/ConfigurationReader.hh"
 #include "Kalman/KalmanFilter.hpp"
 #include "Motor/Encoder.hpp"
 
@@ -57,7 +58,7 @@ Sent to computer (packets [TYPE][PAYLOAD], little-endian):
 class MotionEstimator
 {
 public:
-    MotionEstimator(Accelerometer &accelerometer, Encoder &leftEncoder, Encoder &rightEncoder);
+    MotionEstimator(Accelerometer &accelerometer, Encoder &leftEncoder, Encoder &rightEncoder, ConfigurationReader &configReader);
 
     // Estimate from before is dropped, so next waitForEstimate gives one with new motion
     void setMotion(Motion newMotion);
@@ -78,6 +79,7 @@ private:
     Accelerometer &accelerometer;
     Encoder &leftEncoder;
     Encoder &rightEncoder;
+    const float wheelTrack; // distance between wheels (m)
     KalmanFilter headingFilter;
     KalmanFilter velocityFilter;
     std::atomic<Motion> motion{Motion::still};

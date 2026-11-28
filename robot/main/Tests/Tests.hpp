@@ -2,10 +2,12 @@
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include <bit>
 #include <cstdint>
 #include <stdio.h>
 
 #include "Config.hpp"
+#include "ConfigurationReader/ConfigurationReader.hh"
 #include "Accelerometer/Accelerometer.hpp"
 #include "Kalman/MotionEstimator.hpp"
 #include "Motor/Encoder.hpp"
@@ -42,8 +44,9 @@ namespace tests
     // Motors stay off, robot is moved by hand and sensor directions are printed, never returns.
     // Rotate robot clockwise by hand (seen from above): both headings must grow positive.
     // Push robot forward by hand: both wheel distances and velocity must be positive.
-    inline void sensors(Accelerometer &accelerometer, Encoder &encoderLeft, Encoder &encoderRight)
+    inline void sensors(Accelerometer &accelerometer, Encoder &encoderLeft, Encoder &encoderRight, ConfigurationReader &configReader)
     {
+        const float wheelTrack = std::bit_cast<float>(configReader.get("wheelTrack"));
         printf("\n---sensor test---\n");
         constexpr float dt = 0.020f;
         constexpr float radToDeg = 180.0f / 3.14159265f;
@@ -66,7 +69,7 @@ namespace tests
             {
                 const float left = encoderLeft.getDistanceInMeters(encoderLeft.getPulseCount() - leftStart);
                 const float right = encoderRight.getDistanceInMeters(encoderRight.getPulseCount() - rightStart);
-                const float encoderHeading = (left - right) / config::wheelTrack;
+                const float encoderHeading = (left - right) / wheelTrack;
                 printf("gyro heading %7.1f deg | encoder heading %7.1f deg | left %6.3f m | right %6.3f m | accel %6.2f m/s2 | accel velocity %6.2f m/s | right pins A=%d B=%d ticks=%lld\n",
                        gyroHeading * radToDeg, encoderHeading * radToDeg, left, right, accelForward, velocity,
                        gpio_get_level(encoderRight.channelA), gpio_get_level(encoderRight.channelB),

@@ -1,31 +1,10 @@
 #pragma once
 
-#include <string>
-
-#include "esp_wifi.h"
-#include "esp_log.h"
-#include "esp_check.h"
-#include "esp_mac.h"
-#include "esp_eth.h"
-#include "esp_netif.h"
-#include "esp_http_server.h"
-#include "esp_http_client.h"
-#include "esp_event.h"
-#include "esp_system.h"
-
-#include "lwip/inet.h"
-#include "lwip/netdb.h"
-#include "lwip/sockets.h"
-#include "lwip/ip_addr.h"
-#include "lwip/err.h"
-#include "lwip/sys.h"
-
-#include "nvs_flash.h"
-#include "ping/ping_sock.h"
 #include "freertos/FreeRTOS.h"
+#include <string>
+#include "esp_event_base.h"
 #include "freertos/event_groups.h"
 #include "freertos/semphr.h"
-
 #include <cstddef>
 #include <cstdint>
 #include <functional>

@@ -1,7 +1,6 @@
 #pragma once
 
 #include <driver/i2c_master.h>
-#include <atomic>
 #include "I2c/I2c.hpp"
 #include <array>
 
