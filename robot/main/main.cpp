@@ -15,6 +15,7 @@
 #include "Pwm/Pwm.hpp"
 #include "DataExchanger/DataExchanger.hpp"
 #include "Config.hpp"
+#include "Env.hpp"
 #include "Tests/Tests.hpp"
 #include <cmath>
 
@@ -58,7 +59,7 @@ void app_main()
     static Accelerometer accelerometer{i2c};
 
     static Lidar lidar{GPIO_NUM_43, GPIO_NUM_44, 230400};
-    static DataExchanger dataExchanger("192.168.1.1", 3000, "", "");
+    static DataExchanger dataExchanger(env::SERVER_IP, env::SERVER_PORT, env::WIFI_SSID, env::WIFI_PASSWORD);
     if (wifiEnabled)
     {
         dataExchanger.connectToWifi();
