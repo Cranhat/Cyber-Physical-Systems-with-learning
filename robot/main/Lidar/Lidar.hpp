@@ -1,10 +1,8 @@
 #pragma once
 
-#include "LidarFrame.hpp"
 #include "Uart/Uart.hpp"
-#include "DataExchanger/Packet.hpp"
 #include <cstdint>
-#include <chrono>
+
 
 /*
 Class to get data from LiDAR sensor, and convert it
@@ -27,5 +25,4 @@ public:
 private:
     Uart uart;
     bool isReceiving = false;
-    uint sleepTime = 10;
 };

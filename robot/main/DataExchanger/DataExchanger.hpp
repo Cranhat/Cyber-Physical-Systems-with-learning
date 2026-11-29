@@ -1,31 +1,10 @@
 #pragma once
 
-#include <string>
-
-#include "esp_wifi.h"
-#include "esp_log.h"
-#include "esp_check.h"
-#include "esp_mac.h"
-#include "esp_eth.h"
-#include "esp_netif.h"
-#include "esp_http_server.h"
-#include "esp_http_client.h"
-#include "esp_event.h"
-#include "esp_system.h"
-
-#include "lwip/inet.h"
-#include "lwip/netdb.h"
-#include "lwip/sockets.h"
-#include "lwip/ip_addr.h"
-#include "lwip/err.h"
-#include "lwip/sys.h"
-
-#include "nvs_flash.h"
-#include "ping/ping_sock.h"
 #include "freertos/FreeRTOS.h"
+#include <string>
+#include "esp_event_base.h"
 #include "freertos/event_groups.h"
 #include "freertos/semphr.h"
-
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -47,7 +26,8 @@ public:
     int createSocketAndConnect();
     void startTcpClient();
     void appendToSending(std::function<int()> method, uint8_t *bufferPointer);
-    void appendToReceiving(std::function<void()> method, uint8_t *bufferPointer, std::size_t bufferSize);
+    // Packet starts with header, bytes before it are skipped
+    void appendToReceiving(std::function<void()> method, uint8_t *bufferPointer, std::size_t bufferSize, uint8_t header);
     void sendData(std::function<int()> method, uint8_t *bufferPointer);
     bool receiveData();
 
@@ -58,6 +38,7 @@ private:
         uint8_t *bufferPointer;
         std::size_t bufferSize;
         std::size_t bytesReceived;
+        uint8_t header;
     };
 
     std::vector<std::pair<std::function<int()>, uint8_t *>> sendingVector;

@@ -1,433 +1,324 @@
 #include "MotorManager.hpp"
+#include "esp_log.h"
 
+#include "Config.hpp"
+#include "Motor/Pid.hpp"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include <algorithm>
+#include <bit>
+#include <stdio.h>
+
+static const char *TAG = "MotorManager";
+
+using namespace config;
 
 namespace
 {
-    constexpr TickType_t controlLoopDelay = pdMS_TO_TICKS(20); // 50 Hz control loop
-    constexpr float controlDt = 0.020f;                        // seconds
-    constexpr float wheelTrack = 0.145f;                       // wheel track in meters
-    constexpr float degToRad = 3.14159265f / 180.0f;
-    constexpr float pi = 3.14159265f;
-
-    // Heading-lock steering gain: (m/s) speed adjustment per radian of heading error
-    constexpr float K_steer = 0.8f;
-    // Maximum velocity adjustment applied to any wheel for steering (m/s)
-    constexpr float maxSteerAdjustment = 0.12f;
-
-    // Velocity setpoint derived from PowerMode duty [0-255] → m/s
-    // Approximate: full duty (~255) ≈ 0.5 m/s for this robot
-    constexpr float dutyToVelocity = 0.5f / 255.0f;
-
-    int64_t absTicks(int64_t ticks)
+    uint8_t toDuty(float duty)
     {
-        return ticks < 0 ? -ticks : ticks;
+        return static_cast<uint8_t>(std::clamp(duty, 0.0f, 255.0f));
     }
-
-    float normalizeAngle(float angle)
+    class Ramp
     {
-        while (angle > pi) angle -= 2.0f * pi;
-        while (angle < -pi) angle += 2.0f * pi;
-        return angle;
-    }
+    public:
+        Ramp(PowerMode powerMode, int rampSteps)
+            : maxDuty(static_cast<float>(powerMode)), rampSteps(rampSteps), lastStepTime(xTaskGetTickCount())
+        {
+        }
+
+        float duty()
+        {
+            if (step < rampSteps && xTaskGetTickCount() - lastStepTime >= rampStepDelay)
+            {
+                step++;
+                lastStepTime = xTaskGetTickCount();
+            }
+            return maxDuty * static_cast<float>(std::max(step, 1)) / static_cast<float>(rampSteps);
+        }
+
+    private:
+        const float maxDuty;
+        const int rampSteps;
+        int step{0};
+        TickType_t lastStepTime;
+    };
+}
+
+MotorManager::MotorManager(MotionEstimator &motionEstimator, ConfigurationReader &configReader)
+    : motionEstimator(motionEstimator),
+      rampSteps(static_cast<int>(configReader.get("rampSteps"))),
+      Kp_sync(std::bit_cast<float>(configReader.get("Kp_sync"))),
+      Ki_sync(std::bit_cast<float>(configReader.get("Ki_sync"))),
+      Kd_sync(std::bit_cast<float>(configReader.get("Kd_sync"))),
+      maxSyncDuty(std::bit_cast<float>(configReader.get("maxSyncDuty"))),
+      Kp_position(std::bit_cast<float>(configReader.get("Kp_position"))),
+      Kp_rotationBrake(std::bit_cast<float>(configReader.get("Kp_rotBrake"))),
+      Kp_rotation(std::bit_cast<float>(configReader.get("Kp_rotation"))),
+      Ki_rotation(std::bit_cast<float>(configReader.get("Ki_rotation"))),
+      Kd_rotation(std::bit_cast<float>(configReader.get("Kd_rotation"))),
+      Kp_balance(std::bit_cast<float>(configReader.get("Kp_balance"))),
+      maxBalanceDuty(std::bit_cast<float>(configReader.get("maxBalanceDuty")))
+{
 }
 
 void MotorManager::addMotor(const int motorNumber, Motor &motor)
 {
     motors.insert({motorNumber, motor});
-    controllers.emplace(motorNumber, motor.encoder);
+    targetTicks[motorNumber] = motor.getEncoderTicks();
 }
 
 void MotorManager::stop()
 {
-    isDrivingStraight = false;
     for (auto &[motorNumber, motor] : motors)
     {
         motor.stop();
-        controllers.at(motorNumber).reset();
     }
 }
 
-float MotorManager::getX() const
+void MotorManager::cancel()
 {
-    return controllers.empty() ? 0.0f : controllers.begin()->second.getEkf().getX();
+    cancelRequested.store(true);
 }
 
-float MotorManager::getY() const
+void MotorManager::clearCancel()
 {
-    return controllers.empty() ? 0.0f : controllers.begin()->second.getEkf().getY();
+    cancelRequested.store(false);
 }
 
-float MotorManager::getYaw() const
+void MotorManager::setTargetsToCurrentPosition()
 {
-    return controllers.empty() ? 0.0f : controllers.begin()->second.getEkf().getYaw();
+    for (auto &[motorNumber, motor] : motors)
+    {
+        targetTicks[motorNumber] = motor.getEncoderTicks();
+    }
+    targetHeading = motionEstimator.getHeading();
 }
 
-float MotorManager::getYawDegrees() const
+int64_t MotorManager::distanceToTicks(int motorNumber, float distanceInMeters)
 {
-    return controllers.empty() ? 0.0f : controllers.begin()->second.getEkf().getYawDegrees();
+    const Encoder &encoder = motors.at(motorNumber).encoder;
+    return std::lround(distanceInMeters / encoder.getCorrectedDistanceInMeters(1));
 }
 
-void MotorManager::moveWithVelocity(float velocityInMpS, float imuAccel, float imuGyroZ)
+bool MotorManager::moveForDistance(float distanceInMeters, PowerMode powerMode)
 {
-    if (std::abs(velocityInMpS) < 0.001f)
-    {
-        stop();
-        return;
-    }
-
-    // Lock target heading at the beginning of straight movement
-    if (!isDrivingStraight)
-    {
-        targetStraightHeading = getYaw();
-        isDrivingStraight = true;
-    }
-
-    const bool forward = velocityInMpS >= 0.0f;
-    const float baseSpeed = std::abs(velocityInMpS);
-
-    // Calculate heading error and steering correction
-    const float headingError = normalizeAngle(targetStraightHeading - getYaw());
-    const float steer = std::clamp(K_steer * headingError, -maxSteerAdjustment, maxSteerAdjustment);
-
-    // Left (1) and Right (2) differential speeds to maintain heading
-    const float vLeft  = std::max(0.0f, baseSpeed - (forward ? steer : -steer));
-    const float vRight = std::max(0.0f, baseSpeed + (forward ? steer : -steer));
-
-    // Approximate differential encoder yaw
-    float encoderYaw = getYaw();
-    if (motors.count(1) && motors.count(2))
-    {
-        const float vL = motors.at(1).encoder.getVelocityInMpS();
-        const float vR = motors.at(2).encoder.getVelocityInMpS();
-        encoderYaw += ((vR - vL) / wheelTrack) * controlDt;
-    }
-
-    if (controllers.count(1))
-    {
-        controllers.at(1).setTarget(vLeft);
-        const uint8_t duty = controllers.at(1).tick(imuAccel, imuGyroZ, controlDt, encoderYaw);
-        motors.at(1).setDuty(forward, duty);
-    }
-    if (controllers.count(2))
-    {
-        controllers.at(2).setTarget(vRight);
-        const uint8_t duty = controllers.at(2).tick(imuAccel, imuGyroZ, controlDt, encoderYaw);
-        motors.at(2).setDuty(forward, duty);
-    }
+    targetTicks[leftMotor] += distanceToTicks(leftMotor, distanceInMeters);
+    targetTicks[rightMotor] += distanceToTicks(rightMotor, distanceInMeters);
+    return driveToTargets(powerMode);
 }
 
-void MotorManager::moveWithVelocity(float velocityInMpS, uint32_t durationMs, float imuAccel, float imuGyroZ)
+bool MotorManager::rotateForAngle(float angleInDegrees, PowerMode powerMode)
 {
-    const uint32_t steps = durationMs / 20;
-    for (uint32_t i = 0; i < steps; ++i)
+    // Positive angle turns clockwise: left wheel forward, right wheel backward.
+    targetHeading += angleInDegrees * degToRad;
+    if (std::abs(targetHeading - motionEstimator.getHeading()) < minRotation)
     {
-        moveWithVelocity(velocityInMpS, imuAccel, imuGyroZ);
-        vTaskDelay(controlLoopDelay);
+        return true;
     }
+
+    motionEstimator.setMotion(Motion::rotating);
+    const float maxDuty = static_cast<float>(powerMode);
+
+    Motor &left = motors.at(leftMotor);
+    Motor &right = motors.at(rightMotor);
+    const int64_t leftStart = left.getEncoderTicks();
+    const int64_t rightStart = right.getEncoderTicks();
+
+    // Used only inside settleZone, so its integral does not grow during the long saturated part
+    Pid headingPid{Kp_rotation, Ki_rotation, Kd_rotation, maxDuty, controlDt};
+    bool settling = false;
+    Ramp ramp{powerMode, rampSteps};
+    int settledSamples = 0;
+    float elapsed = 0.0f;
+    bool cancelled = false;
+
+    while (true)
+    {
+        if (cancelRequested.load())
+        {
+            ESP_LOGI(TAG, "Rotation cancelled");
+            cancelled = true;
+            break;
+        }
+
+        motionEstimator.waitForEstimate();
+        const float turnRate = motionEstimator.getTurnRate();
+        const float error = targetHeading - motionEstimator.getHeading();
+
+        if (std::abs(error) < headingTolerance && std::abs(turnRate) < settledTurnRate)
+        {
+            settledSamples++;
+        }
+        else
+        {
+            settledSamples = 0;
+        }
+        if (settledSamples >= settledSamplesNeeded)
+        {
+            break;
+        }
+        if (elapsed > maxRotationTime)
+        {
+            ESP_LOGE(TAG, "Rotation timeout, robot stuck?");
+            break;
+        }
+
+        // Rotation duty, positive turns clockwise. Inside tolerance motors are off, so robot settles.
+        const float rampDuty = ramp.duty();
+        float rotationDuty = 0.0f;
+        if (std::abs(error) >= headingTolerance)
+        {
+            if (std::abs(error) < settleZone)
+            {
+                // Last degrees: heading PID, negative output turns back so overshoot is corrected.
+                // Duty is never below minRotationDuty, so motors still move
+                if (!settling)
+                {
+                    headingPid.reset();
+                    settling = true;
+                }
+                const float pid = headingPid.update(error);
+                const float dutyLimit = std::max(minRotationDuty, rampDuty);
+                rotationDuty = std::copysign(std::clamp(std::abs(pid), minRotationDuty, dutyLimit), pid);
+            }
+            else
+            {
+                // Same as straight moves: ramp up, slow down close to target, not below minRotationDuty
+                settling = false;
+                const float brakeDuty = std::max(minRotationDuty, Kp_rotationBrake * std::abs(error));
+                rotationDuty = std::copysign(std::min(rampDuty, brakeDuty), error);
+            }
+        }
+
+        // Pure rotation keeps sum of signed wheel distances at 0
+        const int64_t translation = (left.getEncoderTicks() - leftStart) + (right.getEncoderTicks() - rightStart);
+        const float balanceDuty = rotationDuty == 0.0f
+                                      ? 0.0f
+                                      : std::clamp(Kp_balance * static_cast<float>(translation), -maxBalanceDuty, maxBalanceDuty);
+
+        // Signed duty of each wheel, positive is forward
+        const float leftDuty = rotationDuty - balanceDuty;
+        const float rightDuty = -rotationDuty - balanceDuty;
+        left.setDuty(leftDuty >= 0.0f, toDuty(std::abs(leftDuty)));
+        right.setDuty(rightDuty >= 0.0f, toDuty(std::abs(rightDuty)));
+
+        elapsed += controlDt;
+    }
+
     stop();
+
+    vTaskDelay(pdMS_TO_TICKS(200)); // wait until stationary
+    motionEstimator.setMotion(Motion::still);
+    if (cancelled)
+    {
+        setTargetsToCurrentPosition();
+        return false;
+    }
+    targetTicks[leftMotor] = left.getEncoderTicks();
+    targetTicks[rightMotor] = right.getEncoderTicks();
+    return true;
 }
 
-void MotorManager::moveForDistance(float distanceInMeters, float velocityInMpS, float imuAccel, float imuGyroZ)
+bool MotorManager::driveToTargets(PowerMode powerMode)
 {
-    const float targetDistance = std::abs(distanceInMeters);
-    const bool forward = distanceInMeters >= 0.0f;
-    const float baseSpeed = std::abs(velocityInMpS);
+    Motor &left = motors.at(leftMotor);
+    Motor &right = motors.at(rightMotor);
+    const int64_t leftStart = left.getEncoderTicks();
+    const int64_t rightStart = right.getEncoderTicks();
+    motionEstimator.setMotion(Motion::straight);
 
-    std::map<int, int64_t> startTicks;
-    std::map<int, bool> done;
-
+    std::map<int, bool> forward;
+    std::map<int, bool> reached;
     for (auto &[motorNumber, motor] : motors)
     {
-        startTicks[motorNumber] = motor.getEncoderTicks();
-        done[motorNumber] = false;
-        controllers.at(motorNumber).reset();
-        controllers.at(motorNumber).setTarget(baseSpeed);
+        const int64_t remaining = targetTicks.at(motorNumber) - motor.getEncoderTicks();
+        forward[motorNumber] = remaining > 0;
+        reached[motorNumber] = remaining == 0;
     }
 
-    const float startX = getX();
-    const float startY = getY();
-    const float targetHeading = getYaw();
+    // Wheel that is ahead is slowed down, the one behind sped up,
+    // so robot drives straight and both wheels reach their targets together
+    Pid syncPid{Kp_sync, Ki_sync, Kd_sync, maxSyncDuty, moveDt};
+
+    Ramp ramp{powerMode, rampSteps};
+    float elapsed = 0.0f;
+    TickType_t lastWakeTime = xTaskGetTickCount();
+    bool cancelled = false;
 
     while (true)
     {
-        bool allDone = true;
-
-        // Heading lock: steer back towards targetHeading
-        const float headingError = normalizeAngle(targetHeading - getYaw());
-        const float steer = std::clamp(K_steer * headingError, -maxSteerAdjustment, maxSteerAdjustment);
-        const float vLeft  = std::max(0.0f, baseSpeed - (forward ? steer : -steer));
-        const float vRight = std::max(0.0f, baseSpeed + (forward ? steer : -steer));
-
-        if (controllers.count(1)) controllers.at(1).setTarget(vLeft);
-        if (controllers.count(2)) controllers.at(2).setTarget(vRight);
-
-        // Compute differential encoder yaw
-        float movedLeft = 0.0f;
-        float movedRight = 0.0f;
-        if (motors.count(1))
+        if (cancelRequested.load())
         {
-            const int64_t movedT = motors.at(1).getEncoderTicks() - startTicks.at(1);
-            movedLeft = motors.at(1).encoder.getDistanceInMeters(movedT) * (forward ? 1.0f : -1.0f);
-        }
-        if (motors.count(2))
-        {
-            const int64_t movedT = motors.at(2).getEncoderTicks() - startTicks.at(2);
-            movedRight = motors.at(2).encoder.getDistanceInMeters(movedT) * (forward ? 1.0f : -1.0f);
-        }
-        const float encoderYaw = targetHeading + (movedRight - movedLeft) / wheelTrack;
-
-        for (auto &[motorNumber, motor] : motors)
-        {
-            if (done.at(motorNumber))
-            {
-                continue;
-            }
-
-            const int64_t movedTicks = motor.getEncoderTicks() - startTicks.at(motorNumber);
-            const float movedDistance = std::abs(motor.encoder.getDistanceInMeters(movedTicks));
-
-            // EKF 2D distance traveled
-            const float dx = controllers.at(motorNumber).getEkf().getX() - startX;
-            const float dy = controllers.at(motorNumber).getEkf().getY() - startY;
-            const float ekfDistance = std::sqrt(dx * dx + dy * dy);
-
-            if (ekfDistance >= targetDistance || movedDistance >= targetDistance * motor.encoder.tickCorrection)
-            {
-                motor.stop();
-                done[motorNumber] = true;
-            }
-            else
-            {
-                const uint8_t duty = controllers.at(motorNumber).tick(imuAccel, imuGyroZ, controlDt, encoderYaw);
-                motor.setDuty(forward, duty);
-                allDone = false;
-            }
-        }
-
-        if (allDone)
-        {
+            ESP_LOGI(TAG, "Move cancelled");
+            stop();
+            cancelled = true;
             break;
         }
 
-        vTaskDelay(controlLoopDelay);
-    }
-}
+        const float rampDuty = ramp.duty();
 
-void MotorManager::moveForDistance(float distanceInMeters, PowerMode powerMode, float imuAccel, float imuGyroZ)
-{
-    moveForDistance(distanceInMeters, static_cast<float>(powerMode) * dutyToVelocity, imuAccel, imuGyroZ);
-}
-
-void MotorManager::moveMotorsForEncoderTicksCount(int64_t ticks, PowerMode powerMode, float imuAccel, float imuGyroZ)
-{
-    const int64_t targetTicks = absTicks(ticks);
-    const bool forward = ticks >= 0;
-    const float baseSpeed = static_cast<float>(powerMode) * dutyToVelocity;
-
-    std::map<int, int64_t> startTicks;
-    std::map<int, bool> done;
-
-    for (auto &[motorNumber, motor] : motors)
-    {
-        startTicks[motorNumber] = motor.getEncoderTicks();
-        done[motorNumber] = false;
-        controllers.at(motorNumber).reset();
-        controllers.at(motorNumber).setTarget(baseSpeed);
-    }
-
-    const float targetHeading = getYaw();
-
-    while (true)
-    {
-        bool allDone = true;
-
-        // Heading lock steering
-        const float headingError = normalizeAngle(targetHeading - getYaw());
-        const float steer = std::clamp(K_steer * headingError, -maxSteerAdjustment, maxSteerAdjustment);
-        const float vLeft  = std::max(0.0f, baseSpeed - (forward ? steer : -steer));
-        const float vRight = std::max(0.0f, baseSpeed + (forward ? steer : -steer));
-
-        if (controllers.count(1)) controllers.at(1).setTarget(vLeft);
-        if (controllers.count(2)) controllers.at(2).setTarget(vRight);
-
-        float movedLeft = 0.0f;
-        float movedRight = 0.0f;
-        if (motors.count(1))
-        {
-            const int64_t movedT = motors.at(1).getEncoderTicks() - startTicks.at(1);
-            movedLeft = motors.at(1).encoder.getDistanceInMeters(movedT) * (forward ? 1.0f : -1.0f);
-        }
-        if (motors.count(2))
-        {
-            const int64_t movedT = motors.at(2).getEncoderTicks() - startTicks.at(2);
-            movedRight = motors.at(2).encoder.getDistanceInMeters(movedT) * (forward ? 1.0f : -1.0f);
-        }
-        const float encoderYaw = targetHeading + (movedRight - movedLeft) / wheelTrack;
-
+        // Wheel reached its target when it got to or past it in its direction
+        bool allReached = true;
+        float remainingSum = 0.0f;
+        int movingCount = 0;
         for (auto &[motorNumber, motor] : motors)
         {
-            if (done.at(motorNumber))
+            if (reached.at(motorNumber))
             {
                 continue;
             }
-
-            const int64_t movedTicks = motor.getEncoderTicks() - startTicks.at(motorNumber);
-            if (absTicks(movedTicks) >= targetTicks * motor.encoder.tickCorrection)
+            const int64_t remaining = targetTicks.at(motorNumber) - motor.getEncoderTicks();
+            if (forward.at(motorNumber) ? remaining <= 0 : remaining >= 0)
             {
                 motor.stop();
-                done[motorNumber] = true;
+                reached[motorNumber] = true;
             }
             else
             {
-                const uint8_t duty = controllers.at(motorNumber).tick(imuAccel, imuGyroZ, controlDt, encoderYaw);
-                motor.setDuty(forward, duty);
-                allDone = false;
+                remainingSum += std::abs(motor.encoder.getDistanceInMeters(remaining));
+                movingCount++;
+                allReached = false;
             }
         }
 
-        if (allDone)
+        if (allReached)
         {
             break;
         }
-
-        vTaskDelay(controlLoopDelay);
-    }
-}
-
-void MotorManager::rotateForAngle(float angleInDegrees, float speedMps, float imuGyroZ)
-{
-    if (std::abs(angleInDegrees) < 0.1f)
-    {
-        stop();
-        return;
-    }
-
-    isDrivingStraight = false;
-    const float targetAngleRad = std::abs(angleInDegrees) * degToRad;
-    const bool leftForward = angleInDegrees >= 0.0f;
-    const float targetVelocity = std::abs(speedMps);
-
-    std::map<int, int64_t> startTicks;
-    std::map<int, bool> directions;
-
-    for (auto &[motorNumber, motor] : motors)
-    {
-        const bool forward = (motorNumber == 1) ? leftForward : !leftForward;
-        startTicks[motorNumber] = motor.getEncoderTicks();
-        directions[motorNumber] = forward;
-        controllers.at(motorNumber).reset();
-        controllers.at(motorNumber).setTarget(targetVelocity);
-    }
-
-    while (true)
-    {
-        float movedLeft = 0.0f;
-        float movedRight = 0.0f;
-
-        if (motors.count(1))
+        if (elapsed > maxMoveTime)
         {
-            const int64_t ticks = motors.at(1).getEncoderTicks() - startTicks.at(1);
-            movedLeft = motors.at(1).encoder.getDistanceInMeters(ticks) * (leftForward ? 1.0f : -1.0f);
-        }
-        if (motors.count(2))
-        {
-            const int64_t ticks = motors.at(2).getEncoderTicks() - startTicks.at(2);
-            movedRight = motors.at(2).encoder.getDistanceInMeters(ticks) * (!leftForward ? 1.0f : -1.0f);
-        }
-
-        const float encoderYaw = (movedRight - movedLeft) / wheelTrack;
-
-        for (auto &[motorNumber, motor] : motors)
-        {
-            const uint8_t duty = controllers.at(motorNumber).tick(0.0f, imuGyroZ, controlDt, encoderYaw);
-            motor.setDuty(directions.at(motorNumber), duty);
-        }
-
-        // Check if fused yaw from EKF reached target angle
-        const float fusedYaw = std::abs(controllers.begin()->second.getEkf().getYaw());
-        if (fusedYaw >= targetAngleRad)
-        {
+            ESP_LOGE(TAG, "Move timeout, robot stuck?");
             stop();
             break;
         }
 
-        vTaskDelay(controlLoopDelay);
+        // Slow down close to target, duty never goes below ramp or minDriveDuty
+        const float brakeDuty = std::max(minDriveDuty, Kp_position * remainingSum / static_cast<float>(movingCount));
+        const float baseDuty = std::min(rampDuty, brakeDuty);
+
+        const float leftProgress = std::abs(left.encoder.getDistanceInMeters(left.getEncoderTicks() - leftStart));
+        const float rightProgress = std::abs(right.encoder.getDistanceInMeters(right.getEncoderTicks() - rightStart));
+        const float syncDuty = syncPid.update(leftProgress - rightProgress);
+
+        if (!reached.at(leftMotor))
+        {
+            left.setDuty(forward.at(leftMotor), toDuty(baseDuty - syncDuty));
+        }
+        if (!reached.at(rightMotor))
+        {
+            right.setDuty(forward.at(rightMotor), toDuty(baseDuty + syncDuty));
+        }
+
+        elapsed += moveDt;
+        vTaskDelayUntil(&lastWakeTime, moveLoopDelay);
     }
-}
 
-void MotorManager::rotateForAngle(float angleInDegrees, PowerMode powerMode, float imuGyroZ)
-{
-    rotateForAngle(angleInDegrees, static_cast<float>(powerMode) * dutyToVelocity, imuGyroZ);
-}
-
-void MotorManager::rotateMotorsForEncoderTicksCount(int64_t ticks, PowerMode powerMode, float imuGyroZ)
-{
-    isDrivingStraight = false;
-    const int64_t targetTicks = absTicks(ticks);
-    const bool leftForward = ticks >= 0;
-    const float targetVelocity = static_cast<float>(powerMode) * dutyToVelocity;
-
-    std::map<int, int64_t> startTicks;
-    std::map<int, bool> directions;
-    std::map<int, bool> done;
-
-    for (auto &[motorNumber, motor] : motors)
+    vTaskDelay(pdMS_TO_TICKS(200)); // wait until stationary
+    motionEstimator.setMotion(Motion::still);
+    if (cancelled)
     {
-        const bool forward = motorNumber == 1 ? leftForward : !leftForward;
-        startTicks[motorNumber] = motor.getEncoderTicks();
-        directions[motorNumber] = forward;
-        done[motorNumber] = false;
-        controllers.at(motorNumber).reset();
-        controllers.at(motorNumber).setTarget(targetVelocity);
+        setTargetsToCurrentPosition();
     }
-
-    while (true)
-    {
-        bool allDone = true;
-
-        float movedLeft = 0.0f;
-        float movedRight = 0.0f;
-        if (motors.count(1))
-        {
-            const int64_t movedT = motors.at(1).getEncoderTicks() - startTicks.at(1);
-            movedLeft = motors.at(1).encoder.getDistanceInMeters(movedT) * (leftForward ? 1.0f : -1.0f);
-        }
-        if (motors.count(2))
-        {
-            const int64_t movedT = motors.at(2).getEncoderTicks() - startTicks.at(2);
-            movedRight = motors.at(2).encoder.getDistanceInMeters(movedT) * (!leftForward ? 1.0f : -1.0f);
-        }
-        const float encoderYaw = (movedRight - movedLeft) / wheelTrack;
-
-        for (auto &[motorNumber, motor] : motors)
-        {
-            if (done.at(motorNumber))
-            {
-                continue;
-            }
-
-            const int64_t movedTicks = motor.getEncoderTicks() - startTicks.at(motorNumber);
-            if (absTicks(movedTicks) >= targetTicks * motor.encoder.tickCorrection)
-            {
-                motor.stop();
-                done[motorNumber] = true;
-            }
-            else
-            {
-                const uint8_t duty = controllers.at(motorNumber).tick(0.0f, imuGyroZ, controlDt, encoderYaw);
-                motor.setDuty(directions.at(motorNumber), duty);
-                allDone = false;
-            }
-        }
-
-        if (allDone)
-        {
-            break;
-        }
-
-        vTaskDelay(controlLoopDelay);
-    }
+    return !cancelled;
 }

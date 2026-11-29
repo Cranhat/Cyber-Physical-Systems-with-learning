@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include "Accelerometer/Accelerometer.hpp"
 #include "DataExchanger/DataExchanger.hpp"
@@ -7,13 +8,16 @@
 #include "Lidar/Lidar.hpp"
 #include "Motor/MotorManager.hpp"
 
-enum State
+enum State : uint32_t
 {
-    stopped,
-    connected,
-    running,
-    crashed
+    Idle,
+    Calibrating,
+    Ready,
+    Processing,
+    Failure,
+    Debug
 };
+static_assert(sizeof(State) == 4);
 
 /*
 Class of robot itself.
@@ -24,28 +28,26 @@ public:
     Robot(DataExchanger &dataExchanger, Accelerometer &accelerometer, Leds &leds, Lidar &lidar, MotorManager &motorManager);
     ~Robot();
 
-    DataExchanger &dataExchanger;
-    void moveMotorsForEncoderTicksCount(int64_t ticks, PowerMode powerMode, float imuAccel = 0.0f, float imuGyroZ = 0.0f);
-    void rotateMotorsForEncoderTicksCount(int64_t ticks, PowerMode powerMode, float imuGyroZ = 0.0f);
-    void moveWithVelocity(float velocityInMpS, float imuAccel = 0.0f, float imuGyroZ = 0.0f);
-    void moveForDistance(float distanceInMeters, float velocityInMpS = 0.2f, float imuAccel = 0.0f, float imuGyroZ = 0.0f);
-    void rotateForAngle(float angleInDegrees, float speedMps = 0.2f, float imuGyroZ = 0.0f);
+    // Return false when move was cancelled
+    bool moveForDistance(float distanceInMeters, PowerMode powerMode = slow);
+    bool rotateForAngle(float angleInDegrees, PowerMode powerMode = slow);
     void stopMotors();
+    // Stops current move, safe to call from other tasks
+    void cancelMove();
+    void clearCancel();
+    // State is atomic, Debug is kept until reboot
+    void setState(State newState);
+    State getState() const;
 
-    // 2D Pose estimated by EKF
-    float getX() const { return motorManager.getX(); }
-    float getY() const { return motorManager.getY(); }
-    float getYaw() const { return motorManager.getYaw(); }
-    float getYawDegrees() const { return motorManager.getYawDegrees(); }
+    DataExchanger &dataExchanger;
 
 private:
+    void start();
+    void stop();
+
     Accelerometer &accelerometer;
     Leds &leds;
     Lidar &lidar;
     MotorManager &motorManager;
-
-    State state = stopped;
-
-    void start();
-    void stop();
+    std::atomic<State> state{Calibrating};
 };

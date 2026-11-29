@@ -23,33 +23,41 @@ void Robot::stop() {
 
 };
 
-void Robot::moveMotorsForEncoderTicksCount(int64_t ticks, PowerMode powerMode, float imuAccel, float imuGyroZ)
+bool Robot::moveForDistance(float distanceInMeters, PowerMode powerMode)
 {
-    motorManager.moveMotorsForEncoderTicksCount(ticks, powerMode, imuAccel, imuGyroZ);
+    return motorManager.moveForDistance(distanceInMeters, powerMode);
 }
 
-void Robot::rotateMotorsForEncoderTicksCount(int64_t ticks, PowerMode powerMode, float imuGyroZ)
+bool Robot::rotateForAngle(float angleInDegrees, PowerMode powerMode)
 {
-    motorManager.rotateMotorsForEncoderTicksCount(ticks, powerMode, imuGyroZ);
-}
-
-void Robot::moveWithVelocity(float velocityInMpS, float imuAccel, float imuGyroZ)
-{
-    motorManager.moveWithVelocity(velocityInMpS, imuAccel, imuGyroZ);
-}
-
-void Robot::moveForDistance(float distanceInMeters, float velocityInMpS, float imuAccel, float imuGyroZ)
-{
-    motorManager.moveForDistance(distanceInMeters, velocityInMpS, imuAccel, imuGyroZ);
-}
-
-void Robot::rotateForAngle(float angleInDegrees, float speedMps, float imuGyroZ)
-{
-    motorManager.rotateForAngle(angleInDegrees, speedMps, imuGyroZ);
+    return motorManager.rotateForAngle(angleInDegrees, powerMode);
 }
 
 void Robot::stopMotors()
 {
     motorManager.stop();
+}
+
+void Robot::cancelMove()
+{
+    motorManager.cancel();
+}
+
+void Robot::clearCancel()
+{
+    motorManager.clearCancel();
+}
+
+void Robot::setState(State newState)
+{
+    State current = state.load();
+    while (current != Debug && !state.compare_exchange_weak(current, newState))
+    {
+    }
+}
+
+State Robot::getState() const
+{
+    return state.load();
 }
 
