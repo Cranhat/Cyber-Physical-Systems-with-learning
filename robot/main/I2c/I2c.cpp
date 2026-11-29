@@ -1,5 +1,8 @@
 #include "I2c.hpp"
+#include "esp_log.h"
 #include <memory>
+
+static const char *TAG = "I2c";
 
 I2c::I2c(uint16_t address, i2c_port_num_t i2cPort, gpio_num_t sdaPortNumber, gpio_num_t sclPortNumber)
     : address(address), i2cPort(i2cPort), sdaPortNumber(sdaPortNumber), sclPortNumber(sclPortNumber)
@@ -27,7 +30,7 @@ void I2c::setUpMaster()
     esp_ret = i2c_new_master_bus(&busConfig, &bus);
     if (esp_ret != ESP_OK)
     {
-        printf("Error: Failed to initialize bus, ERROR: 0x%x\r\n", esp_ret);
+        ESP_LOGE(TAG, "Failed to initialize bus: %s", esp_err_to_name(esp_ret));
         abort();
     }
 }
@@ -39,7 +42,7 @@ void I2c::setUpMaster()
     esp_ret = i2c_master_bus_add_device(bus, &slave.devConfig, &slave.device);
     if (esp_ret != ESP_OK)
     {
-        printf("Error: Failed to initialize device\r\n");
+        ESP_LOGE(TAG, "Failed to initialize device");
         abort();
     }
     auto sharedPtr = std::make_shared<I2cSlave>(slave);
@@ -52,7 +55,7 @@ bool I2c::transmitReceive(std::shared_ptr<I2cSlave> slave, uint8_t reg, uint8_t 
     esp_ret = i2c_master_transmit_receive(slave->device, &reg, 1, buffer, writeSize, DEFAULT_TIMEOUT);
     if (esp_ret != ESP_OK)
     {
-        printf("Error: Failed to read from the device: %s\r\n", esp_err_to_name(esp_ret));
+        ESP_LOGE(TAG, "Failed to read from the device: %s", esp_err_to_name(esp_ret));
         return false;
     }
     return true;
@@ -63,7 +66,7 @@ bool I2c::transmit(std::shared_ptr<I2cSlave> slave, uint8_t reg, uint8_t *cmd, u
     esp_ret = i2c_master_transmit(slave->device, cmd, writeSize, DEFAULT_TIMEOUT);
     if (esp_ret != ESP_OK)
     {
-        printf("Error: Failed to write to the device: %s\r\n", esp_err_to_name(esp_ret));
+        ESP_LOGE(TAG, "Failed to write to the device: %s", esp_err_to_name(esp_ret));
         return false;
     }
     return true;

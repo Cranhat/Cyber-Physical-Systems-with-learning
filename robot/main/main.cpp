@@ -1,4 +1,5 @@
 #include "ConfigurationReader/ConfigurationReader.hh"
+#include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_system.h"
@@ -18,6 +19,8 @@
 #include "Env.hpp"
 #include "Tests/Tests.hpp"
 #include <cmath>
+
+static const char *TAG = "main";
 
 constexpr bool wifiEnabled = true;
 constexpr bool sensorTest = false;
@@ -53,7 +56,7 @@ uint8_t to_uint8t(uint32_t value)
 void app_main()
 {
     vTaskDelay(5000 / portTICK_PERIOD_MS);
-    printf("\n---initialize device---\n");
+    ESP_LOGI(TAG, "---initialize device---");
 
     static I2c i2c{0, 0, GPIO_NUM_8, GPIO_NUM_9};
     static Accelerometer accelerometer{i2c};
@@ -116,7 +119,7 @@ void app_main()
         return;
     }
 
-    printf("\n---start tcp client---\n");
+    ESP_LOGI(TAG, "---start tcp client---");
 
     xTaskCreate(
         [](void *arg)
@@ -130,5 +133,5 @@ void app_main()
         5,
         nullptr);
 
-    printf("---end --- \n");
+    ESP_LOGI(TAG, "---end ---");
 };

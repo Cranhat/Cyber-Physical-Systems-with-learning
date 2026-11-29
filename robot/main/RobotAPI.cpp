@@ -1,10 +1,13 @@
 #include "RobotAPI.hpp"
+#include "esp_log.h"
 
 #include "esp_system.h"
 #include "freertos/task.h"
 #include <cstring>
 #include <functional>
 #include <stdio.h>
+
+static const char *TAG = "RobotAPI";
 
 namespace
 {
@@ -60,26 +63,26 @@ void RobotAPI::onRequest()
 
     if (robot.getState() == Debug)
     {
-        printf("Robot in debug, request %lu rejected\n", static_cast<unsigned long>(request.id));
+        ESP_LOGW(TAG, "Robot in debug, request %lu rejected", static_cast<unsigned long>(request.id));
         queueResponse(request.id, failed, 0);
         return;
     }
     if (robot.getState() == Failure)
     {
-        printf("Robot in failure, request %lu rejected\n", static_cast<unsigned long>(request.id));
+        ESP_LOGW(TAG, "Robot in failure, request %lu rejected", static_cast<unsigned long>(request.id));
         queueResponse(request.id, failed, 0);
         return;
     }
     if (xQueueSend(requestQueue, &request, 0) != pdTRUE)
     {
-        printf("Request queue full, request %lu rejected\n", static_cast<unsigned long>(request.id));
+        ESP_LOGW(TAG, "Request queue full, request %lu rejected", static_cast<unsigned long>(request.id));
         queueResponse(request.id, failed, 0);
     }
 }
 
 void RobotAPI::scheduleReboot()
 {
-    printf("Reboot requested\n");
+    ESP_LOGI(TAG, "Reboot requested");
     xTaskCreate([](void *)
                 {
                     vTaskDelay(rebootDelay);
@@ -92,7 +95,7 @@ void RobotAPI::enterDebugMode(uint32_t id)
 {
     robot.setState(Debug);
     cancelRequests();
-    printf("Robot entered debug state\n");
+    ESP_LOGI(TAG, "Robot entered debug state");
 
     if (debugResponsePending)
     {
@@ -110,17 +113,17 @@ bool RobotAPI::configureSetting(const Request &configureRequest)
 {
     if (robot.getState() != Debug)
     {
-        printf("Robot not in debug, configure %lu rejected\n", static_cast<unsigned long>(configureRequest.id));
+        ESP_LOGW(TAG, "Robot not in debug, configure %lu rejected", static_cast<unsigned long>(configureRequest.id));
         return false;
     }
 
     const std::string key(configureRequest.key, strnlen(configureRequest.key, settingKeySize));
     if (configurationReader.set(key, configureRequest.value) != ESP_OK)
     {
-        printf("Setting %s not configured\n", key.c_str());
+        ESP_LOGW(TAG, "Setting %s not configured", key.c_str());
         return false;
     }
-    printf("Setting %s = %lu stored, used after reboot\n", key.c_str(), static_cast<unsigned long>(configureRequest.value));
+    ESP_LOGI(TAG, "Setting %s = %lu stored, used after reboot", key.c_str(), static_cast<unsigned long>(configureRequest.value));
     return true;
 }
 
@@ -172,7 +175,7 @@ bool RobotAPI::executeRequest(const Request &currentRequest)
     // Robot does not move with lower duty, move would only end with timeout
     if (currentRequest.powerMode < ultraSlow)
     {
-        printf("Power mode %u too low for request %lu\n", currentRequest.powerMode, static_cast<unsigned long>(currentRequest.id));
+        ESP_LOGW(TAG, "Power mode %u too low for request %lu", currentRequest.powerMode, static_cast<unsigned long>(currentRequest.id));
         return false;
     }
     const PowerMode powerMode = static_cast<PowerMode>(currentRequest.powerMode);
@@ -185,7 +188,7 @@ bool RobotAPI::executeRequest(const Request &currentRequest)
     case rotate:
         return robot.rotateForAngle(currentRequest.rotationAngle, powerMode);
     default:
-        printf("Unknown robot request type: %d\n", static_cast<int>(currentRequest.type));
+        ESP_LOGW(TAG, "Unknown robot request type: %d", static_cast<int>(currentRequest.type));
         return false;
     }
 }
@@ -197,7 +200,7 @@ void RobotAPI::cancelRequests()
     Request dropped{};
     while (xQueueReceive(requestQueue, &dropped, 0) == pdTRUE)
     {
-        printf("Request %lu cancelled\n", static_cast<unsigned long>(dropped.id));
+        ESP_LOGI(TAG, "Request %lu cancelled", static_cast<unsigned long>(dropped.id));
         queueResponse(dropped.id, failed, 0);
     }
 
@@ -210,7 +213,7 @@ void RobotAPI::queueResponse(uint32_t id, ResponseStatus status, uint32_t timeIn
     const Response response{id, status, timeInMs};
     if (xQueueSend(responseQueue, &response, 0) != pdTRUE)
     {
-        printf("Response queue full, response %lu dropped\n", static_cast<unsigned long>(id));
+        ESP_LOGE(TAG, "Response queue full, response %lu dropped", static_cast<unsigned long>(id));
     }
 }
 

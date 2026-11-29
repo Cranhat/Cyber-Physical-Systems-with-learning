@@ -110,17 +110,17 @@ void DataExchanger::wifiEventHandler(void *arg, esp_event_base_t event_base, int
 {
     if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_CONNECTED)
     {
-        printf("WiFi connected\n");
+        ESP_LOGI(TAG, "WiFi connected");
     }
     else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_DISCONNECTED)
     {
-        printf("WiFi disconnected, retrying...\n");
+        ESP_LOGW(TAG, "WiFi disconnected, retrying...");
         esp_wifi_connect();
     }
     else if (event_base == IP_EVENT && event_id == IP_EVENT_STA_GOT_IP)
     {
         xEventGroupSetBits(wifi_event_group, WIFI_CONNECTED_BIT);
-        printf("Got IP, ready\n");
+        ESP_LOGI(TAG, "Got IP, ready");
     }
 }
 
@@ -132,7 +132,7 @@ int DataExchanger::createSocketAndConnect()
 
     if (inet_pton(AF_INET, ip.c_str(), &dest_addr.sin_addr) <= 0)
     {
-        printf("Invalid Ip");
+        ESP_LOGE(TAG, "Invalid IP %s", ip.c_str());
         return -1;
     }
 
@@ -151,7 +151,7 @@ int DataExchanger::createSocketAndConnect()
     timeout.tv_usec = 0;
     setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
 
-    printf("Connecting to %s:%d", ip.c_str(), port);
+    ESP_LOGI(TAG, "Connecting to %s:%d", ip.c_str(), port);
 
     if (connect(sock, (struct sockaddr *)&dest_addr, sizeof(dest_addr)) != 0)
     {
@@ -173,12 +173,12 @@ void DataExchanger::startTcpClient()
         if (sock < 0)
         {
             vTaskDelay(pdMS_TO_TICKS(100));
-            printf("Couldn't connect to a socket\n");
+            ESP_LOGW(TAG, "Couldn't connect to a socket");
             continue;
         }
         while (true)
         {
-            printf("waiting\n");
+            ESP_LOGD(TAG, "waiting");
             // vTaskDelay(pdMS_TO_TICKS(2000));
             for (std::size_t i = 0; i < sendingVector.size(); i++)
             {
@@ -210,13 +210,13 @@ void DataExchanger::sendData(std::function<int()> method, uint8_t *bufferPointer
     int length = method();
     if (length < 0)
     {
-        printf("Length < 0\n");
+        ESP_LOGE(TAG, "Length < 0");
         abort();
         // throw
     }
     else if (length == 0)
     {
-        printf("No data to send\n");
+        ESP_LOGD(TAG, "No data to send");
         // no data to send
     }
     else
@@ -224,12 +224,12 @@ void DataExchanger::sendData(std::function<int()> method, uint8_t *bufferPointer
         int sent = send(sock, bufferPointer, length, 0);
         if (sent < 0)
         {
-            printf("error sent < 0");
+            ESP_LOGE(TAG, "Send failed: errno %d", errno);
             // throw
         }
         else
         {
-            printf("%d bytes of data  succeesfully sent!", sent);
+            ESP_LOGD(TAG, "%d bytes sent", sent);
         }
     }
 }

@@ -1,9 +1,12 @@
 #include "Accelerometer.hpp"
+#include "esp_log.h"
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include <cstdint>
 #include <stdio.h>
+
+static const char *TAG = "Accelerometer";
 
 namespace
 {
@@ -64,7 +67,7 @@ void Accelerometer::calibrate()
     // Read back, wrong range would make every angle wrong by a constant factor
     uint8_t gyroscopeRangeRead = 0xFF;
     i2c.transmitReceive(slave, gyroscopeRange[0], &gyroscopeRangeRead, 1);
-    printf("Gyroscope range register: 0x%02X (expected 0x%02X)\n", gyroscopeRangeRead, gyroscopeRange[1]);
+    ESP_LOGI(TAG, "Gyroscope range register: 0x%02X (expected 0x%02X)", gyroscopeRangeRead, gyroscopeRange[1]);
 
     calibrateGyroscopeOffset();
 }
@@ -96,7 +99,7 @@ void Accelerometer::calibrateGyroscopeOffset()
 
     if (validSamples == 0)
     {
-        printf("Error: gyroscope calibration failed, no valid samples\n");
+        ESP_LOGE(TAG, "Gyroscope calibration failed, no valid samples");
         return;
     }
     for (int axis = 0; axis < gyroscopeAxisCount; axis++)
@@ -104,13 +107,13 @@ void Accelerometer::calibrateGyroscopeOffset()
         gyroscopeOffset[axis] = static_cast<int16_t>(offsetSum[axis] / validSamples);
     }
     accelerationForwardOffset = static_cast<int16_t>(accelerationForwardSum / validSamples);
-    printf("Gyroscope calibration: %d of %d samples valid\n", validSamples, gyroscopeCalibrationSamples);
+    ESP_LOGI(TAG, "Gyroscope calibration: %d of %d samples valid", validSamples, gyroscopeCalibrationSamples);
 
-    printf("Gyroscope offset: x=%d y=%d z=%d\n",
+    ESP_LOGI(TAG, "Gyroscope offset: x=%d y=%d z=%d",
            gyroscopeOffset[0],
            gyroscopeOffset[1],
            gyroscopeOffset[2]);
-    printf("Acceleration forward offset: %d\n", accelerationForwardOffset);
+    ESP_LOGI(TAG, "Acceleration forward offset: %d", accelerationForwardOffset);
 }
 
 bool Accelerometer::readMotion(float &gyroZ, float &accelForward)

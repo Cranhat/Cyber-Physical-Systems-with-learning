@@ -1,6 +1,7 @@
 #pragma once
 
 #include "freertos/FreeRTOS.h"
+#include "esp_log.h"
 #include "freertos/task.h"
 #include <bit>
 #include <cstdint>
@@ -19,10 +20,12 @@ Tests run from app_main instead of normal operation.
 */
 namespace tests
 {
+    constexpr const char *TAG = "Tests";
+
     // Wheels lifted: each motor runs forward, then reverse, and encoder ticks are printed
     inline void motors(Motor &motorLeft, Motor &motorRight)
     {
-        printf("\n---motor test---\n");
+        ESP_LOGI(TAG, "---motor test---");
         Motor *testMotors[] = {&motorLeft, &motorRight};
         const char *names[] = {"left", "right"};
         for (int i = 0; i < 2; i++)
@@ -34,11 +37,11 @@ namespace tests
                 vTaskDelay(pdMS_TO_TICKS(1000));
                 testMotors[i]->stop();
                 vTaskDelay(pdMS_TO_TICKS(500));
-                printf("%s %s: %lld ticks\n", names[i], forward ? "forward" : "reverse",
+                ESP_LOGI(TAG, "%s %s: %lld ticks", names[i], forward ? "forward" : "reverse",
                        static_cast<long long>(testMotors[i]->getEncoderTicks() - start));
             }
         }
-        printf("---motor test done---\n");
+        ESP_LOGI(TAG, "---motor test done---");
     }
 
     // Motors stay off, robot is moved by hand and sensor directions are printed, never returns.
@@ -47,7 +50,7 @@ namespace tests
     inline void sensors(Accelerometer &accelerometer, Encoder &encoderLeft, Encoder &encoderRight, ConfigurationReader &configReader)
     {
         const float wheelTrack = std::bit_cast<float>(configReader.get("wheelTrack"));
-        printf("\n---sensor test---\n");
+        ESP_LOGI(TAG, "---sensor test---");
         constexpr float dt = 0.020f;
         constexpr float radToDeg = 180.0f / 3.14159265f;
         const int64_t leftStart = encoderLeft.getPulseCount();
@@ -70,7 +73,7 @@ namespace tests
                 const float left = encoderLeft.getDistanceInMeters(encoderLeft.getPulseCount() - leftStart);
                 const float right = encoderRight.getDistanceInMeters(encoderRight.getPulseCount() - rightStart);
                 const float encoderHeading = (left - right) / wheelTrack;
-                printf("gyro heading %7.1f deg | encoder heading %7.1f deg | left %6.3f m | right %6.3f m | accel %6.2f m/s2 | accel velocity %6.2f m/s | right pins A=%d B=%d ticks=%lld\n",
+                ESP_LOGI(TAG, "gyro heading %7.1f deg | encoder heading %7.1f deg | left %6.3f m | right %6.3f m | accel %6.2f m/s2 | accel velocity %6.2f m/s | right pins A=%d B=%d ticks=%lld",
                        gyroHeading * radToDeg, encoderHeading * radToDeg, left, right, accelForward, velocity,
                        gpio_get_level(encoderRight.channelA), gpio_get_level(encoderRight.channelB),
                        static_cast<long long>(encoderRight.getPulseCount()));
@@ -82,13 +85,13 @@ namespace tests
     // Robot on the floor: rotates 45 deg clockwise, then 45 deg counter-clockwise, every sample is logged
     inline void rotation(MotorManager &motorManager)
     {
-        printf("\n---rotation test---\n");
-        printf("--- 45 deg clockwise ---\n");
+        ESP_LOGI(TAG, "---rotation test---");
+        ESP_LOGI(TAG, "--- 45 deg clockwise ---");
         motorManager.rotateForAngle(45, normal);
         vTaskDelay(2000 / portTICK_PERIOD_MS);
-        printf("--- 45 deg counter-clockwise ---\n");
+        ESP_LOGI(TAG, "--- 45 deg counter-clockwise ---");
         motorManager.rotateForAngle(-45, normal);
-        printf("---rotation test done---\n");
+        ESP_LOGI(TAG, "---rotation test done---");
     }
 
     // Robot on the floor: drives 0.5 m, turns back, drives 0.5 m and turns back again
@@ -101,6 +104,6 @@ namespace tests
         motorManager.moveForDistance(0.5, normal);
         vTaskDelay(1000 / portTICK_PERIOD_MS);
         motorManager.rotateForAngle(180, normal);
-        printf("---driving test done---\n");
+        ESP_LOGI(TAG, "---driving test done---");
     }
 }

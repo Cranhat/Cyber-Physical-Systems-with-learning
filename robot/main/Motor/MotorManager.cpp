@@ -1,4 +1,5 @@
 #include "MotorManager.hpp"
+#include "esp_log.h"
 
 #include "Config.hpp"
 #include "Motor/Pid.hpp"
@@ -7,6 +8,8 @@
 #include <algorithm>
 #include <bit>
 #include <stdio.h>
+
+static const char *TAG = "MotorManager";
 
 using namespace config;
 
@@ -134,7 +137,7 @@ bool MotorManager::rotateForAngle(float angleInDegrees, PowerMode powerMode)
     {
         if (cancelRequested.load())
         {
-            printf("Rotation cancelled\n");
+            ESP_LOGI(TAG, "Rotation cancelled");
             cancelled = true;
             break;
         }
@@ -157,7 +160,7 @@ bool MotorManager::rotateForAngle(float angleInDegrees, PowerMode powerMode)
         }
         if (elapsed > maxRotationTime)
         {
-            printf("Rotation timeout, robot stuck?\n");
+            ESP_LOGE(TAG, "Rotation timeout, robot stuck?");
             break;
         }
 
@@ -247,7 +250,7 @@ bool MotorManager::driveToTargets(PowerMode powerMode)
     {
         if (cancelRequested.load())
         {
-            printf("Move cancelled\n");
+            ESP_LOGI(TAG, "Move cancelled");
             stop();
             cancelled = true;
             break;
@@ -285,7 +288,7 @@ bool MotorManager::driveToTargets(PowerMode powerMode)
         }
         if (elapsed > maxMoveTime)
         {
-            printf("Move timeout, robot stuck?\n");
+            ESP_LOGE(TAG, "Move timeout, robot stuck?");
             stop();
             break;
         }

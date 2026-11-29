@@ -1,4 +1,7 @@
 #include "PwmChannel.hpp"
+#include "esp_log.h"
+
+static const char *TAG = "PwmChannel";
 
 PwmChannel::PwmChannel(gpio_num_t portNumber, uint8_t duty)
 {
@@ -20,7 +23,7 @@ PwmChannel::PwmChannel(gpio_num_t portNumber, uint8_t duty)
     esp_err_t esp_ret = ledc_channel_config(&config);
     if (esp_ret != ESP_OK)
     {
-        printf("Error: Failed to initialize pwm, ERROR: 0x%x\r\n", esp_ret);
+        ESP_LOGE(TAG, "Failed to initialize pwm: %s", esp_err_to_name(esp_ret));
         abort();
     }
 }
@@ -32,7 +35,7 @@ ledc_channel_t PwmChannel::reserveNextChannel()
     static int nextChannel = static_cast<int>(LEDC_CHANNEL_0);
     if (nextChannel > static_cast<int>(LEDC_CHANNEL_7))
     {
-        printf("Error: No LEDC channels left\r\n");
+        ESP_LOGE(TAG, "No LEDC channels left");
         abort();
     }
 

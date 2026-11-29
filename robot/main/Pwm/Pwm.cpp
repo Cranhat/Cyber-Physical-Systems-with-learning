@@ -1,4 +1,7 @@
 #include "Pwm.hpp"
+#include "esp_log.h"
+
+static const char *TAG = "Pwm";
 
 Pwm::Pwm(uint32_t pwmFrequency)
     : pwmFrequency(pwmFrequency)
@@ -14,7 +17,7 @@ Pwm::Pwm(uint32_t pwmFrequency)
     esp_err_t esp_ret = ledc_timer_config(&config);
     if (esp_ret != ESP_OK)
     {
-        printf("Error: Failed to initialize pwm, ERROR: 0x%x\r\n", esp_ret);
+        ESP_LOGE(TAG, "Failed to initialize pwm: %s", esp_err_to_name(esp_ret));
         abort();
     }
 }
