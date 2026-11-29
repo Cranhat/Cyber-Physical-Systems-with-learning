@@ -51,7 +51,8 @@ using Settings = std::map<std::string, uint32_t>;
 // Settings carry no type on the wire. Integers in defaultConfig are small, floats are stored as their
 // bits, which are >= 2^23 for every float that is not tiny or zero.
 bool looksLikeFloat(uint32_t bits);
-std::string formatSetting(uint32_t bits);
+std::string formatSetting(uint32_t bits);     // "2500", "0.016", "20"
+std::string formatSettingRaw(uint32_t bits);  // "2500 (0x451c4000)", exact value for programs
 
 // Outcome of one command: the robot's RESPONSE, or a failure detected on the PC side.
 struct CommandResult
@@ -126,7 +127,7 @@ public:
     // Cancel / reboot / enter debug also drop the PC queue (answered as failed).
     uint32_t enqueue(const Command &command, std::string *error = nullptr);
     // Configure with a value given as text: parsed as float or integer depending on the current
-    // value of the setting, so ENTER DEBUG must have been answered first.
+    // value of the setting, so ENTER DEBUG must have been answered first. "0x..." = raw bits.
     uint32_t configure(const std::string &key, const std::string &value, std::string *error = nullptr);
     std::size_t clearQueue();
     LinkStatus status() const;

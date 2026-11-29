@@ -2,6 +2,9 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <charconv>
+#include <cinttypes>
+#include <cstdio>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -40,9 +43,16 @@ std::string formatSetting(uint32_t bits)
         return std::to_string(bits);
     float value;
     std::memcpy(&value, &bits, sizeof(value));
-    std::ostringstream out;
-    out << value;
-    return out.str();
+    char text[32];
+    const auto end = std::to_chars(text, text + sizeof(text), value).ptr;  // shortest text giving the same float
+    return std::string(text, end);
+}
+
+std::string formatSettingRaw(uint32_t bits)
+{
+    char raw[16];
+    std::snprintf(raw, sizeof(raw), "0x%08" PRIx32, bits);
+    return formatSetting(bits) + " (" + raw + ")";
 }
 
 std::string RobotLink::describe(const Command &c)
@@ -239,7 +249,15 @@ uint32_t RobotLink::configure(const std::string &key, const std::string &value, 
     errno = 0;
     Command command{CommandType::Configure};
     command.key = key;
-    if (looksLikeFloat(*current))
+    if (value.size() > 2 && value[0] == '0' && (value[1] == 'x' || value[1] == 'X'))
+    {
+        // raw bits, for clients that know the type of the setting better than looksLikeFloat()
+        const unsigned long long n = std::strtoull(text + 2, &end, 16);
+        if (*end != '\0' || errno == ERANGE || n > UINT32_MAX)
+            return reject("'" + value + "' is not a 32-bit hex value");
+        command.setting = static_cast<uint32_t>(n);
+    }
+    else if (looksLikeFloat(*current))
     {
         const float f = std::strtof(text, &end);
         if (end == text || *end != '\0' || errno == ERANGE || !std::isfinite(f))

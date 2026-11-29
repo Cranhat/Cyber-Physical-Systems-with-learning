@@ -96,7 +96,7 @@ rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr RobotBridgeNode::requestServi
         });
 }
 
-// All robot settings after enter_debug: key -> value (float or integer, see looksLikeFloat()).
+// All robot settings after enter_debug: key -> "value (0xRAW)", value as float or integer (see looksLikeFloat()).
 void RobotBridgeNode::publishSettings(const Settings &settings)
 {
     DiagnosticStatus m;
@@ -107,7 +107,7 @@ void RobotBridgeNode::publishSettings(const Settings &settings)
     {
         KeyValue kv;
         kv.key = key;
-        kv.value = formatSetting(bits);
+        kv.value = formatSettingRaw(bits);
         m.values.push_back(kv);
     }
     settingsPub_->publish(m);

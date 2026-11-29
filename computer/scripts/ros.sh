@@ -5,6 +5,8 @@
 #   ./computer/scripts/ros.sh move 0.2     move 0.2 m          (from a 2nd terminal)
 #   ./computer/scripts/ros.sh rotate 90    rotate o 90°
 #   ./computer/scripts/ros.sh status | result | odom | scan | clear
+#   ./computer/scripts/ros.sh cancel | reboot | debug | settings
+#   ./computer/scripts/ros.sh config       settings page on http://localhost:8000 (computer/Configurator/)
 #
 # Workspace: $ROBOT_BRIDGE_WS (default ~/robot_bridge_ws), the package is symlinked into its src/.
 
@@ -30,6 +32,14 @@ case "${1:-start}" in
     odom)   ros ros2 topic echo --once /odom; exit ;;
     scan)   ros ros2 topic echo --once /scan; exit ;;
     clear)  ros ros2 service call /robot_bridge/clear_queue std_srvs/srv/Trigger; exit ;;
+    cancel) ros ros2 service call /robot_bridge/cancel std_srvs/srv/Trigger; exit ;;
+    reboot) ros ros2 service call /robot_bridge/reboot std_srvs/srv/Trigger; exit ;;
+    debug)  ros ros2 service call /robot_bridge/enter_debug std_srvs/srv/Trigger; sleep 1; ros ros2 topic echo --once /robot_bridge/settings; exit ;;
+    settings) ros ros2 topic echo --once /robot_bridge/settings; exit ;;
+    config)
+        python3 -c "import fastapi, uvicorn" 2> /dev/null || { echo "FAIL  needs FastAPI: sudo apt install python3-fastapi python3-uvicorn"; exit 1; }
+        echo "== settings page: http://localhost:8000  (Ctrl+C stops it)"
+        ros python3 "$computer/Configurator/main.py"; exit ;;
     start)  ;;
     *)      echo "FAIL  unknown action '$1' (see the top of $0)"; exit 1 ;;
 esac
@@ -43,9 +53,11 @@ echo "== colcon build ${args[*]}"
 colcon build --packages-select robot_bridge "${args[@]}"
 source install/setup.bash
 
-# server address the firmware connects to (robot/main/main.cpp)
+# server address the firmware connects to (robot/.env, or .env.example when there is no .env)
 main="$computer/../robot/main/main.cpp"
-ip=$(grep -oP 'DataExchanger\s+\w+\(\s*"\K[\d.]+' "$main" 2> /dev/null || true)
+env="$computer/../robot/.env"
+[ -f "$env" ] || env="$computer/../robot/.env.example"
+ip=$(grep -oP '^\s*SERVER_IP\s*=\s*"?\K[\d.]+' "$env" 2> /dev/null || true)
 grep -q 'wifiEnabled\s*=\s*true' "$main" 2> /dev/null || echo "WARN  firmware has wifiEnabled = false: the robot will not connect"
 if [ -n "$ip" ] && ! hostname -I | tr ' ' '\n' | grep -qx "$ip"; then
     echo "WARN  robot connects to $ip, this PC has: $(hostname -I)"
