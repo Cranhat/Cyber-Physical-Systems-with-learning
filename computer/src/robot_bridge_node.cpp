@@ -23,6 +23,7 @@ RobotBridgeNode::RobotBridgeNode() : Node("robot_bridge")
     odomFrame_ = declare_parameter<std::string>("odom_frame_id", "odom");
     baseFrame_ = declare_parameter<std::string>("base_frame_id", "base_link");
     lidarFrame_ = declare_parameter<std::string>("lidar_frame_id", "laser");
+    publishTf_ = declare_parameter<bool>("publish_tf", true);
 
     statusPub_ = create_publisher<DiagnosticStatus>("~/status", rclcpp::QoS(1).transient_local());
     resultPub_ = create_publisher<DiagnosticStatus>("~/result", rclcpp::QoS(50).reliable());
@@ -41,6 +42,9 @@ RobotBridgeNode::RobotBridgeNode() : Node("robot_bridge")
             response->success = true;
             response->message = "removed " + std::to_string(link_->clearQueue()) + " command(s)";
         });
+    tf_ = std::make_unique<tf2_ros::TransformBroadcaster>(*this);
+    staticTf_ = std::make_unique<tf2_ros::StaticTransformBroadcaster>(*this);
+    publishLaserMount();
     statusTimer_ = create_wall_timer(std::chrono::milliseconds(200), [this]() { publishStatus(); });
 
     link_ = std::make_unique<RobotLink>(config);
@@ -154,6 +158,39 @@ void RobotBridgeNode::publishOdometry(const MotionFrame &m)
     o.twist.twist.linear.x = m.velocity;
     o.twist.twist.angular.z = yawRate;
     odomPub_->publish(o);
+
+    // slam_toolbox reads the odometry from TF odom -> base_link, not from the /odom topic
+    if (publishTf_)
+    {
+        geometry_msgs::msg::TransformStamped t;
+        t.header = o.header;
+        t.child_frame_id = baseFrame_;
+        t.transform.translation.x = x_;
+        t.transform.translation.y = y_;
+        t.transform.rotation = o.pose.pose.orientation;
+        tf_->sendTransform(t);
+    }
+}
+
+// Where the LD06 sits on the robot. laser_yaw turns the scan if the lidar's 0 deg does not point forward.
+void RobotBridgeNode::publishLaserMount()
+{
+    const double x = declare_parameter<double>("laser_x", 0.0);
+    const double y = declare_parameter<double>("laser_y", 0.0);
+    const double z = declare_parameter<double>("laser_z", 0.1);
+    const double yaw = declare_parameter<double>("laser_yaw", 0.0);
+    if (!publishTf_)
+        return;
+    geometry_msgs::msg::TransformStamped t;
+    t.header.stamp = now();
+    t.header.frame_id = baseFrame_;
+    t.child_frame_id = lidarFrame_;
+    t.transform.translation.x = x;
+    t.transform.translation.y = y;
+    t.transform.translation.z = z;
+    t.transform.rotation.z = std::sin(yaw / 2.0);
+    t.transform.rotation.w = std::cos(yaw / 2.0);
+    staticTf_->sendTransform(t);
 }
 
 // LD06 measures clockwise, LaserScan is counter-clockwise.

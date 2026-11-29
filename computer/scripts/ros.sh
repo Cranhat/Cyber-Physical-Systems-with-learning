@@ -1,10 +1,17 @@
 #!/bin/bash
 # ROS 2 bridge natively on Linux (ROS 2 Jazzy/Humble installed). Same actions as ros.ps1.
 #
-#   ./computer/scripts/ros.sh              build + start the node (Ctrl+C stops)
+#   ./computer/scripts/ros.sh              build + start the node and slam_toolbox (Ctrl+C stops)
+#   ./computer/scripts/ros.sh bridge       the same without SLAM
+#   ./computer/scripts/ros.sh rviz         start with RViz2 (bridge + SLAM + RViz2 in one launch)
 #   ./computer/scripts/ros.sh move 0.2     move 0.2 m          (from a 2nd terminal)
 #   ./computer/scripts/ros.sh rotate 90    rotate o 90°
 #   ./computer/scripts/ros.sh status | result | odom | scan | clear
+#   ./computer/scripts/ros.sh map           /map_metadata
+#   ./computer/scripts/ros.sh save_map room saves computer/maps/room.pgm/.yaml + room.posegraph/.data
+#   ./computer/scripts/ros.sh view          RViz2 only, next to a running node ("view odom" without SLAM)
+#
+# SLAM needs: sudo apt install ros-$ROS_DISTRO-slam-toolbox ros-$ROS_DISTRO-nav2-map-server ros-$ROS_DISTRO-rviz2
 #
 # Workspace: $ROBOT_BRIDGE_WS (default ~/robot_bridge_ws), the package is symlinked into its src/.
 
@@ -20,6 +27,7 @@ ros() {
     source "$ws/install/setup.bash"
     "$@"
 }
+maps="$computer/maps"
 number() { [[ "$1" =~ ^-?[0-9]+([.,][0-9]+)?$ ]] || { echo "FAIL  needs a number, e.g. 0.5"; exit 1; }; echo "${1/,/.}"; }
 
 case "${1:-start}" in
@@ -30,7 +38,15 @@ case "${1:-start}" in
     odom)   ros ros2 topic echo --once /odom; exit ;;
     scan)   ros ros2 topic echo --once /scan; exit ;;
     clear)  ros ros2 service call /robot_bridge/clear_queue std_srvs/srv/Trigger; exit ;;
-    start)  ;;
+    map)    ros ros2 topic echo --once /map_metadata; exit ;;
+    save_map)
+        [[ "$2" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "FAIL  save_map needs a name, e.g. save_map room"; exit 1; }
+        mkdir -p "$maps"
+        ros ros2 service call /slam_toolbox/save_map slam_toolbox/srv/SaveMap "{name: {data: '$maps/$2'}}"
+        ros ros2 service call /slam_toolbox/serialize_map slam_toolbox/srv/SerializePoseGraph "{filename: '$maps/$2'}"
+        echo "saved $maps/$2.*"; exit ;;
+    view)   ros ros2 run rviz2 rviz2 -d "$ws/install/robot_bridge/share/robot_bridge/config/robot_bridge.rviz" -f "${2:-map}"; exit ;;
+    start|bridge|rviz) ;;
     *)      echo "FAIL  unknown action '$1' (see the top of $0)"; exit 1 ;;
 esac
 
@@ -51,5 +67,15 @@ if [ -n "$ip" ] && ! hostname -I | tr ' ' '\n' | grep -qx "$ip"; then
     echo "WARN  robot connects to $ip, this PC has: $(hostname -I)"
 fi
 
-echo "== node waiting for the robot. Ctrl+C stops it."
-exec ros2 launch robot_bridge robot_bridge.launch.xml
+slam=true
+rviz=false
+[ "${1:-start}" = bridge ] && slam=false
+[ "${1:-start}" = rviz ] && rviz=true
+if $slam && ! ros2 pkg prefix slam_toolbox > /dev/null 2>&1; then
+    echo "FAIL  slam_toolbox not installed: sudo apt install ros-$distro-slam-toolbox ros-$distro-nav2-map-server"
+    echo "      (or start without SLAM: $0 bridge)"
+    exit 1
+fi
+
+echo "== node waiting for the robot (SLAM: $slam). Ctrl+C stops it."
+exec ros2 launch robot_bridge robot_bridge.launch.xml slam:=$slam rviz:=$rviz

@@ -8,6 +8,13 @@
 #include <sensor_msgs/msg/laser_scan.hpp>
 #include <std_msgs/msg/float32.hpp>
 #include <std_srvs/srv/trigger.hpp>
+#if __has_include(<tf2_ros/transform_broadcaster.hpp>)  // Jazzy (the .h headers are deprecated there)
+#include <tf2_ros/static_transform_broadcaster.hpp>
+#include <tf2_ros/transform_broadcaster.hpp>
+#else  // Humble
+#include <tf2_ros/static_transform_broadcaster.h>
+#include <tf2_ros/transform_broadcaster.h>
+#endif
 
 #include <cmath>
 #include <memory>
@@ -31,8 +38,10 @@ private:
     void publishResult(const CommandResult &r);
     void publishOdometry(const MotionFrame &m);  // integrates the robot estimates into a pose
     void addLidarFrame(const LiData &f);  // collects LD06 frames into one revolution
+    void publishLaserMount();             // static TF base_link -> laser (needed by SLAM)
 
     std::string odomFrame_, baseFrame_, lidarFrame_;
+    bool publishTf_ = true;
     bool haveMotion_ = false;
     uint64_t lastMotionTimeUs_ = 0;
     double lastYaw_ = 0.0;
@@ -47,6 +56,8 @@ private:
     rclcpp::Subscription<Float32>::SharedPtr moveSub_, rotateSub_;
     rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr clearSrv_;
     rclcpp::TimerBase::SharedPtr statusTimer_;
+    std::unique_ptr<tf2_ros::TransformBroadcaster> tf_;
+    std::unique_ptr<tf2_ros::StaticTransformBroadcaster> staticTf_;
     std::unique_ptr<RobotLink> link_;
 };
 

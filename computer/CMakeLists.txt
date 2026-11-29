@@ -11,6 +11,8 @@ find_package(sensor_msgs REQUIRED)
 find_package(std_srvs REQUIRED)
 find_package(diagnostic_msgs REQUIRED)
 find_package(nav_msgs REQUIRED)
+find_package(geometry_msgs REQUIRED)
+find_package(tf2_ros REQUIRED)
 
 add_executable(robot_bridge_node
   src/robot_bridge_node.cpp
@@ -28,6 +30,8 @@ target_link_libraries(robot_bridge_node
   ${std_srvs_TARGETS}
   ${diagnostic_msgs_TARGETS}
   ${nav_msgs_TARGETS}
+  ${geometry_msgs_TARGETS}
+  tf2_ros::tf2_ros
 )
 
 install(TARGETS robot_bridge_node DESTINATION lib/${PROJECT_NAME})

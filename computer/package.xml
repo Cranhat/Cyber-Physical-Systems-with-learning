@@ -3,7 +3,7 @@
 <package format="3">
   <name>robot_bridge</name>
   <version>0.1.0</version>
-  <description>TCP bridge between the ESP32 robot and ROS 2: buffered commands, robot health, sensor data.</description>
+  <description>TCP bridge between the ESP32 robot and ROS 2: buffered commands, robot health, sensor data, SLAM (slam_toolbox).</description>
   <maintainer email="maintainer@example.com">Cyber-Physical Systems team</maintainer>
   <license>MIT</license>
 
@@ -15,8 +15,13 @@
   <depend>std_srvs</depend>
   <depend>diagnostic_msgs</depend>
   <depend>nav_msgs</depend>
+  <depend>geometry_msgs</depend>
+  <depend>tf2_ros</depend>
 
   <exec_depend>ros2launch</exec_depend>
+  <exec_depend>slam_toolbox</exec_depend>
+  <exec_depend>nav2_map_server</exec_depend>  <!-- used by slam_toolbox save_map -->
+  <exec_depend>rviz2</exec_depend>
 
   <export>
     <build_type>ament_cmake</build_type>

@@ -1,7 +1,8 @@
 # ROS 2 bridge in Docker against the real robot. Build output is cached in a Docker volume (Ninja),
 # so after the first run only changed files are recompiled.
 #
-#   computer\scripts\ros.cmd              build + start the node, waits for the robot
+#   computer\scripts\ros.cmd              build + start the node and slam_toolbox, waits for the robot
+#   computer\scripts\ros.cmd bridge       the same without SLAM
 #
 # From a second terminal, while the node runs:
 #   computer\scripts\ros.cmd move 0.2     move 0.2 m
@@ -10,6 +11,9 @@
 #   computer\scripts\ros.cmd result
 #   computer\scripts\ros.cmd odom
 #   computer\scripts\ros.cmd scan
+#   computer\scripts\ros.cmd map          map size / resolution (/map_metadata)
+#   computer\scripts\ros.cmd save_map room   saves computer\maps\room.pgm/.yaml + room.posegraph/.data
+#   computer\scripts\ros.cmd rviz         RViz2 window (WSLg); "rviz odom" after a start without SLAM
 #   computer\scripts\ros.cmd clear
 #   computer\scripts\ros.cmd shell
 #   computer\scripts\ros.cmd stop
@@ -25,7 +29,9 @@ param(
 
 $computer = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $container = "robot_bridge"
-$image = "robot_bridge:jazzy"
+# the tag follows the Dockerfile, so a changed Dockerfile (e.g. new packages) builds a new image
+$image = "robot_bridge:jazzy-" + (Get-FileHash (Join-Path $PSScriptRoot "Dockerfile")).Hash.Substring(0, 8).ToLower()
+$maps = Join-Path $computer "maps"
 $volume = "robot_bridge_ws"
 $ros = "source /opt/ros/jazzy/setup.bash && source /ws/install/setup.bash"
 # -it only when typed in a terminal (Ctrl+C, colors); plain when the output is redirected
@@ -62,6 +68,23 @@ switch ($Action) {
     "result"  { Invoke-Ros "ros2 topic echo /robot_bridge/result" }
     "odom"    { Invoke-Ros "ros2 topic echo --once /odom" }
     "scan"    { Invoke-Ros "ros2 topic echo --once /scan" }
+    "map"     { Invoke-Ros "ros2 topic echo --once /map_metadata" }
+    "save_map" {
+        if ($Value -notmatch '^[\w-]+$') { Write-Host "FAIL  save_map needs a name, e.g. save_map room" -ForegroundColor Red; exit 1 }
+        Invoke-Ros ("ros2 service call /slam_toolbox/save_map slam_toolbox/srv/SaveMap `"{name: {data: '/maps/$Value'}}`" && " +
+            "ros2 service call /slam_toolbox/serialize_map slam_toolbox/srv/SerializePoseGraph `"{filename: '/maps/$Value'}`" && " +
+            "echo 'saved computer/maps/$Value.*'")
+    }
+    "rviz"    {
+        if (-not (Test-Running)) { Write-Host "FAIL  the node is not running, start it first: computer\scripts\ros.cmd" -ForegroundColor Red; exit 1 }
+        $frame = if ($Value) { $Value } else { "map" }
+        # the window goes through WSLg (X server of Windows 11, mounted into the container at start);
+        # software OpenGL, because the container has no GPU
+        docker exec -d -e DISPLAY=:0 -e QT_QPA_PLATFORM=xcb -e LIBGL_ALWAYS_SOFTWARE=1 $container bash -c `
+            "$ros && rviz2 -d /ws/install/robot_bridge/share/robot_bridge/config/robot_bridge.rviz -f $frame > /tmp/rviz.log 2>&1"
+        Write-Host "RViz2 starting (fixed frame $frame); if no window shows up: wsl --update, log in the container: /tmp/rviz.log"
+        exit 0
+    }
     "clear"   { Invoke-Ros "ros2 service call /robot_bridge/clear_queue std_srvs/srv/Trigger" }
     "shell"   { Invoke-Ros "exec bash" }
     "stop"    { cmd /c "docker rm -f $container >nul 2>&1"; Write-Host "container removed"; exit 0 }
@@ -71,6 +94,7 @@ switch ($Action) {
         Write-Host "build cache removed"; exit 0
     }
     "start"   { }
+    "bridge"  { }
     default   { Write-Host "FAIL  unknown action '$Action' (see the top of ros.ps1)" -ForegroundColor Red; exit 1 }
 }
 
@@ -89,7 +113,9 @@ if ($LASTEXITCODE -ne 0) {
 
 cmd /c "docker rm -f $container >nul 2>&1"
 # sources read-only, /ws (build, install, log) in a volume; the port is published so the robot can connect
-docker run -d --name $container -p "${port}:3000" -v "${volume}:/ws" -v "${computer}:/ws/src/robot_bridge:ro" `
+New-Item -ItemType Directory -Force $maps | Out-Null
+docker run -d --name $container -p "${port}:3000" -v "${volume}:/ws" -v "${computer}:/ws/src/robot_bridge:ro" -v "${maps}:/maps" `
+    -v /run/desktop/mnt/host/wslg/.X11-unix:/tmp/.X11-unix -v /run/desktop/mnt/host/wslg:/mnt/wslg `
     $image sleep infinity | Out-Null
 if ($LASTEXITCODE -ne 0) { Write-Host "FAIL  docker run (is port $port already used?)" -ForegroundColor Red; exit 1 }
 
@@ -110,8 +136,10 @@ try {
     }
 
     Write-Host "== node on port $port, waiting for the robot. Ctrl+C stops it."
-    Write-Host "   commands from a 2nd terminal: computer\scripts\ros.cmd move 0.2 | rotate 90 | status | result"
-    docker exec @tty $container bash -c "$ros && ros2 launch robot_bridge robot_bridge.launch.xml"
+    Write-Host "   commands from a 2nd terminal: computer\scripts\ros.cmd move 0.2 | rotate 90 | status | result | rviz"
+    $slam = if ($Action -eq "bridge") { "false" } else { "true" }
+    if ($slam -eq "true") { Write-Host "   SLAM: slam_toolbox publishes /map and TF map -> odom; save it with: computer\scripts\ros.cmd save_map room" }
+    docker exec @tty $container bash -c "$ros && ros2 launch robot_bridge robot_bridge.launch.xml slam:=$slam"
 } finally {
     cmd /c "docker rm -f $container >nul 2>&1"
 }

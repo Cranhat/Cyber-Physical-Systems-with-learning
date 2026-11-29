@@ -11,3 +11,8 @@ robot_bridge:
     odom_frame_id: odom
     base_frame_id: base_link
     lidar_frame_id: laser
+    publish_tf: true                 # TF odom -> base_link (from the odometry) and base_link -> laser (needed by slam_toolbox)
+    laser_x: 0.0                     # [m] lidar position on the robot, relative to base_link
+    laser_y: 0.0
+    laser_z: 0.1
+    laser_yaw: 0.0                   # [rad] counter-clockwise; set it if the LD06 0 deg does not point forward
