@@ -26,6 +26,7 @@ RobotBridgeNode::RobotBridgeNode() : Node("robot_bridge")
 
     statusPub_ = create_publisher<DiagnosticStatus>("~/status", rclcpp::QoS(1).transient_local());
     resultPub_ = create_publisher<DiagnosticStatus>("~/result", rclcpp::QoS(50).reliable());
+    settingsPub_ = create_publisher<DiagnosticStatus>("~/settings", rclcpp::QoS(1).transient_local());
     odomPub_ = create_publisher<nav_msgs::msg::Odometry>("odom", rclcpp::SensorDataQoS());
     scanPub_ = create_publisher<sensor_msgs::msg::LaserScan>("scan", rclcpp::SensorDataQoS());
 
@@ -35,12 +36,23 @@ RobotBridgeNode::RobotBridgeNode() : Node("robot_bridge")
     rotateSub_ = create_subscription<Float32>("~/rotate", 10, [this](const Float32 &m) {
         enqueue({CommandType::Rotate, m.data});
     });
-    clearSrv_ = create_service<std_srvs::srv::Trigger>(
-        "~/clear_queue", [this](std_srvs::srv::Trigger::Request::SharedPtr,
-                                std_srvs::srv::Trigger::Response::SharedPtr response) {
+    // value is parsed as float or integer like the setting's current value (from ~/settings)
+    configureSub_ = create_subscription<KeyValue>("~/configure", 10, [this](const KeyValue &kv) {
+        std::string error;
+        const uint32_t id = link_->configure(kv.key, kv.value, &error);
+        if (id == 0)
+            RCLCPP_ERROR(get_logger(), "configure %s rejected: %s", kv.key.c_str(), error.c_str());
+        else
+            RCLCPP_INFO(get_logger(), "sending configure #%u %s = %s", id, kv.key.c_str(), kv.value.c_str());
+    });
+    clearSrv_ = create_service<Trigger>(
+        "~/clear_queue", [this](Trigger::Request::SharedPtr, Trigger::Response::SharedPtr response) {
             response->success = true;
             response->message = "removed " + std::to_string(link_->clearQueue()) + " command(s)";
         });
+    cancelSrv_ = requestService("~/cancel", CommandType::Cancel);
+    rebootSrv_ = requestService("~/reboot", CommandType::Reboot);
+    debugSrv_ = requestService("~/enter_debug", CommandType::EnterDebug);
     statusTimer_ = create_wall_timer(std::chrono::milliseconds(200), [this]() { publishStatus(); });
 
     link_ = std::make_unique<RobotLink>(config);
@@ -51,6 +63,7 @@ RobotBridgeNode::RobotBridgeNode() : Node("robot_bridge")
             RCLCPP_INFO(get_logger(), "%s", m.c_str());
     };
     link_->onResult = [this](const CommandResult &r) { publishResult(r); };
+    link_->onSettings = [this](const Settings &settings) { publishSettings(settings); };
     link_->onMotion = [this](const MotionFrame &m) { publishOdometry(m); };
     link_->onLidar = [this](const LiData &f) { addLidarFrame(f); };
     link_->start();
@@ -68,6 +81,38 @@ void RobotBridgeNode::enqueue(const Command &command)
         RCLCPP_INFO(get_logger(), "queued %s", RobotLink::describe({command.type, command.value, id}).c_str());
 }
 
+rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr RobotBridgeNode::requestService(const std::string &name,
+                                                                                    CommandType type)
+{
+    return create_service<Trigger>(
+        name, [this, type](Trigger::Request::SharedPtr, Trigger::Response::SharedPtr response) {
+            std::string error;
+            const uint32_t id = link_->enqueue({type}, &error);
+            response->success = id != 0;
+            response->message = id != 0 ? "sent as request #" + std::to_string(id) + ", result on ~/result"
+                                        : error;
+            if (id == 0)
+                RCLCPP_ERROR(get_logger(), "%s rejected: %s", toString(type), error.c_str());
+        });
+}
+
+// All robot settings after enter_debug: key -> value (float or integer, see looksLikeFloat()).
+void RobotBridgeNode::publishSettings(const Settings &settings)
+{
+    DiagnosticStatus m;
+    m.name = "robot_settings";
+    m.level = DiagnosticStatus::OK;
+    m.message = std::to_string(settings.size()) + " settings, change with ~/configure (robot uses them after reboot)";
+    for (const auto &[key, bits] : settings)
+    {
+        KeyValue kv;
+        kv.key = key;
+        kv.value = formatSetting(bits);
+        m.values.push_back(kv);
+    }
+    settingsPub_->publish(m);
+}
+
 // One message per command: name = request id, level OK / ERROR, message = reason.
 void RobotBridgeNode::publishResult(const CommandResult &r)
 {
@@ -82,9 +127,18 @@ void RobotBridgeNode::publishResult(const CommandResult &r)
         m.values.push_back(kv);
     };
     add("id", std::to_string(r.command.id));
-    add("type", r.command.type == CommandType::Move ? "move" : "rotate");
-    add("value", std::to_string(r.command.value));
-    add("power", std::to_string(r.command.power));
+    add("type", toString(r.command.type));
+    add("description", RobotLink::describe(r.command));
+    if (isMotion(r.command.type))
+    {
+        add("value", std::to_string(r.command.value));
+        add("power", std::to_string(r.command.power));
+    }
+    else if (r.command.type == CommandType::Configure)
+    {
+        add("key", r.command.key);
+        add("value", formatSetting(r.command.setting));
+    }
     add("robot_time_ms", r.robot_time_ms ? std::to_string(*r.robot_time_ms) : "");
     resultPub_->publish(m);
 }
@@ -95,9 +149,10 @@ void RobotBridgeNode::publishStatus()
     DiagnosticStatus m;
     m.name = "robot_bridge";
     m.hardware_id = s.peer;
-    m.level = s.state == LinkState::Unresponsive           ? DiagnosticStatus::ERROR
-              : s.state == LinkState::WaitingForConnection ? DiagnosticStatus::WARN
-                                                           : DiagnosticStatus::OK;
+    m.level = s.state == LinkState::Unresponsive                                        ? DiagnosticStatus::ERROR
+              : s.state == LinkState::WaitingForConnection || s.rebooting                 ? DiagnosticStatus::WARN
+              : s.robot_state == RobotState::Failure || s.robot_state == RobotState::Debug ? DiagnosticStatus::WARN
+                                                                                            : DiagnosticStatus::OK;
     m.message = toString(s.state);
     auto add = [&m](const std::string &key, const std::string &value) {
         diagnostic_msgs::msg::KeyValue kv;
@@ -109,6 +164,9 @@ void RobotBridgeNode::publishStatus()
     add("seconds_since_last_packet", std::to_string(s.seconds_since_last_packet));
     add("queue_length", std::to_string(s.queue_length));
     add("current_command", s.current_command ? RobotLink::describe(*s.current_command) : "");
+    add("pending_requests", std::to_string(s.pending_requests));
+    add("rebooting", s.rebooting ? "true" : "false");
+    add("settings", std::to_string(s.settings.size()));
     add("commands_sent", std::to_string(s.commands_sent));
     add("commands_completed", std::to_string(s.commands_completed));
     add("commands_failed", std::to_string(s.commands_failed));

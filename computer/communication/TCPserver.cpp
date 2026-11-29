@@ -80,6 +80,22 @@ bool TCPserver::StateHandl()
     return data.get_output();
 }
 
+bool TCPserver::SettingHandl()
+{
+    SettingData data(cfd);
+
+    if (data.get_output() && data.is_valid())
+    {
+        statusSlot = true;
+        if (onSetting)
+        {
+            onSetting(data.get_data());
+        }
+    }
+
+    return data.get_output();
+}
+
 bool TCPserver::connectSock()
 {
     int status;
@@ -276,6 +292,7 @@ bool TCPserver::receiveData()
         {
             case RESPONSE_TYPE: if (!atLoopStart) continue; output = ResponseHandl(); break;
             case STATE_TYPE: if (!atLoopStart) continue; output = StateHandl(); break;
+            case SETTING_TYPE: if (!atLoopStart) continue; output = SettingHandl(); break;
             case LIDAR_TYPE: output = LidarHandl(); break;
             case VELOCITY_TYPE: output = MotionHandl(); break;  // takes the ANGLE packet after it too
             default: continue;

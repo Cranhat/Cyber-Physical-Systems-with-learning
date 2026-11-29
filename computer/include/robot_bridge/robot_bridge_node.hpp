@@ -3,6 +3,7 @@
 #include "robot_bridge/robot_link.hpp"
 
 #include <diagnostic_msgs/msg/diagnostic_status.hpp>
+#include <diagnostic_msgs/msg/key_value.hpp>
 #include <nav_msgs/msg/odometry.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/laser_scan.hpp>
@@ -25,8 +26,13 @@ public:
 private:
     using DiagnosticStatus = diagnostic_msgs::msg::DiagnosticStatus;
     using Float32 = std_msgs::msg::Float32;
+    using KeyValue = diagnostic_msgs::msg::KeyValue;
+    using Trigger = std_srvs::srv::Trigger;
 
     void enqueue(const Command &command);
+    // cancel / reboot / enter_debug service: sent at once, the robot's answer comes on ~/result
+    rclcpp::Service<Trigger>::SharedPtr requestService(const std::string &name, CommandType type);
+    void publishSettings(const Settings &settings);
     void publishStatus();
     void publishResult(const CommandResult &r);
     void publishOdometry(const MotionFrame &m);  // integrates the robot estimates into a pose
@@ -41,11 +47,12 @@ private:
     int lastStart_ = -1;
     int points_ = 0;
 
-    rclcpp::Publisher<DiagnosticStatus>::SharedPtr statusPub_, resultPub_;
+    rclcpp::Publisher<DiagnosticStatus>::SharedPtr statusPub_, resultPub_, settingsPub_;
     rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr odomPub_;
     rclcpp::Publisher<sensor_msgs::msg::LaserScan>::SharedPtr scanPub_;
     rclcpp::Subscription<Float32>::SharedPtr moveSub_, rotateSub_;
-    rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr clearSrv_;
+    rclcpp::Subscription<KeyValue>::SharedPtr configureSub_;
+    rclcpp::Service<Trigger>::SharedPtr clearSrv_, cancelSrv_, rebootSrv_, debugSrv_;
     rclcpp::TimerBase::SharedPtr statusTimer_;
     std::unique_ptr<RobotLink> link_;
 };

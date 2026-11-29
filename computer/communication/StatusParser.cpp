@@ -21,6 +21,8 @@ const char* toString(RobotState state)
         return "PROCESSING";
     case RobotState::Failure:
         return "FAILURE";
+    case RobotState::Debug:
+        return "DEBUG";
     }
     return "UNKNOWN";
 }
@@ -59,11 +61,47 @@ StateData::StateData(socket_t cfd)
         return;  // stalled: not a whole packet, valid stays false
     }
     const uint32_t value = readU32(buf, 0);
-    valid = value <= static_cast<uint32_t>(RobotState::Failure);
+    valid = value <= static_cast<uint32_t>(RobotState::Debug);
 
     if (valid)
     {
         data = static_cast<RobotState>(value);
+        output = takeBytes(cfd, buf, sizeof(buf));
+    }
+}
+
+SettingData::SettingData(socket_t cfd)
+{
+    constexpr int SIZE = SettingFrame::KEY_SIZE + 4 + 1;
+    uint8_t buf[SIZE];
+
+    const PeekResult peek = peekBytes(cfd, buf, sizeof(buf));
+    output = peek != PeekResult::Closed;  // false: connection broken
+    if (peek != PeekResult::Ok)
+    {
+        return;  // stalled: not a whole packet, valid stays false
+    }
+
+    // key: printable characters, then only '\0' up to 16 bytes (the robot fills it with strncpy)
+    int length = 0;
+    while (length < SettingFrame::KEY_SIZE && buf[length] != 0)
+    {
+        length++;
+    }
+    bool keyOk = length > 0;
+    for (int i = 0; i < SettingFrame::KEY_SIZE; i++)
+    {
+        const bool printable = buf[i] > 0x20 && buf[i] < 0x7F;
+        keyOk = keyOk && (i < length ? printable : buf[i] == 0);
+    }
+    const uint8_t isLast = buf[SettingFrame::KEY_SIZE + 4];
+    valid = keyOk && isLast <= 1;
+
+    if (valid)
+    {
+        data.key.assign(reinterpret_cast<const char*>(buf), length);
+        data.value = readU32(buf, SettingFrame::KEY_SIZE);
+        data.is_last = isLast == 1;
         output = takeBytes(cfd, buf, sizeof(buf));
     }
 }

@@ -1,6 +1,9 @@
 #include "robot_bridge/robot_link.hpp"
 
+#include <algorithm>
+#include <cerrno>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <sstream>
 
@@ -9,14 +12,58 @@ namespace robot_bridge
 
 double RobotLink::seconds(Clock::duration d) { return std::chrono::duration<double>(d).count(); }
 
+const char *toString(CommandType type)
+{
+    switch (type)
+    {
+    case CommandType::Move:
+        return "move";
+    case CommandType::Rotate:
+        return "rotate";
+    case CommandType::Cancel:
+        return "cancel";
+    case CommandType::Reboot:
+        return "reboot";
+    case CommandType::EnterDebug:
+        return "enter_debug";
+    case CommandType::Configure:
+        return "configure";
+    }
+    return "unknown";
+}
+
+bool looksLikeFloat(uint32_t bits) { return bits >= (1U << 23); }
+
+std::string formatSetting(uint32_t bits)
+{
+    if (!looksLikeFloat(bits))
+        return std::to_string(bits);
+    float value;
+    std::memcpy(&value, &bits, sizeof(value));
+    std::ostringstream out;
+    out << value;
+    return out.str();
+}
+
 std::string RobotLink::describe(const Command &c)
 {
     std::ostringstream out;
-    out << "#" << c.id << " " << (c.type == CommandType::Move ? "move(" : "rotate(") << c.value
-        << (c.type == CommandType::Move ? " m" : " deg");
-    if (c.power != 0)
-        out << ", power " << static_cast<int>(c.power);
-    out << ")";
+    out << "#" << c.id << " " << toString(c.type);
+    switch (c.type)
+    {
+    case CommandType::Move:
+    case CommandType::Rotate:
+        out << "(" << c.value << (c.type == CommandType::Move ? " m" : " deg");
+        if (c.power != 0)
+            out << ", power " << static_cast<int>(c.power);
+        out << ")";
+        break;
+    case CommandType::Configure:
+        out << "(" << c.key << " = " << formatSetting(c.setting) << ")";
+        break;
+    default:
+        break;
+    }
     return out.str();
 }
 
@@ -25,12 +72,17 @@ void RobotLink::encodeRequest(const Command &c, uint8_t out[kRequestSize])
     const uint32_t type = static_cast<uint32_t>(c.type);
     const float distance = c.type == CommandType::Move ? c.value : 0.0F;
     const float angle = c.type == CommandType::Rotate ? c.value : 0.0F;
+    const uint32_t value = c.type == CommandType::Configure ? c.setting : 0;
+    std::memset(out, 0, kRequestSize);
     out[0] = kRequestType;
     std::memcpy(out + 1, &type, 4);
     std::memcpy(out + 5, &distance, 4);
     std::memcpy(out + 9, &angle, 4);
     std::memcpy(out + 13, &c.id, 4);
-    out[17] = c.power;
+    out[17] = isMotion(c.type) ? c.power : 0;
+    if (c.type == CommandType::Configure)
+        std::memcpy(out + 18, c.key.data(), std::min(c.key.size(), kKeySize));  // rest stays '\0'
+    std::memcpy(out + 34, &value, 4);
 }
 
 const char *toString(LinkState state)
@@ -64,6 +116,7 @@ RobotLink::RobotLink(LinkConfig config)
     };
     server_.onResponse = [this](const ResponseFrame &r) { onResponse(r); };
     server_.onState = [this](RobotState s) { onState(s); };
+    server_.onSetting = [this](const SettingFrame &s) { onSetting(s); };
 }
 
 RobotLink::~RobotLink() { stop(); }
@@ -92,31 +145,117 @@ void RobotLink::stop()
     controller_.join();
 }
 
+uint32_t RobotLink::takeId()
+{
+    const uint32_t id = nextId_;
+    nextId_ = nextId_ == UINT32_MAX ? 1 : nextId_ + 1;  // 0 is never used
+    return id;
+}
+
 uint32_t RobotLink::enqueue(const Command &command, std::string *error)
 {
-    const float limit = command.type == CommandType::Move ? kMaxDistanceM : kMaxAngleDeg;
     std::string why;
-    if (!std::isfinite(command.value) || command.value == 0.0F || std::fabs(command.value) > limit)
-        why = "value must be non-zero and within +/-" + std::to_string(limit);
     const uint8_t power = command.power != 0 ? command.power : config_.power_mode;
-    if (why.empty() && power < kMinPower)
-        why = "power must be at least " + std::to_string(kMinPower) + " (the robot does not move below it)";
+    if (isMotion(command.type))
+    {
+        const float limit = command.type == CommandType::Move ? kMaxDistanceM : kMaxAngleDeg;
+        if (!std::isfinite(command.value) || command.value == 0.0F || std::fabs(command.value) > limit)
+            why = "value must be non-zero and within +/-" + std::to_string(limit);
+        else if (power < kMinPower)
+            why = "power must be at least " + std::to_string(kMinPower) + " (the robot does not move below it)";
+    }
+    else if (command.type == CommandType::Configure)
+    {
+        if (command.key.empty() || command.key.size() > kMaxKeyLength)
+            why = "setting key must have 1.." + std::to_string(kMaxKeyLength) + " characters";
+    }
+    else if (command.type != CommandType::Cancel && command.type != CommandType::Reboot &&
+             command.type != CommandType::EnterDebug)
+    {
+        why = "unknown command type";
+    }
 
     std::lock_guard<std::mutex> lock(mutex_);
-    if (why.empty() && queue_.size() >= config_.max_queue)
-        why = "command buffer is full";
+    if (why.empty())
+    {
+        if (isMotion(command.type))
+        {
+            if (status_.robot_state == RobotState::Debug)
+                why = "robot is in DEBUG, only reboot leaves it";
+            else if (status_.rebooting)
+                why = "robot is rebooting";
+            else if (queue_.size() >= config_.max_queue)
+                why = "command buffer is full";
+        }
+        else if (status_.state == LinkState::WaitingForConnection)
+            why = "robot is not connected";
+        else if (status_.rebooting)
+            why = "robot is rebooting";
+        else if (command.type == CommandType::Configure && status_.robot_state != RobotState::Debug)
+            why = "configure works only in DEBUG, send enter_debug first";
+    }
     if (!why.empty())
     {
         if (error)
             *error = why;
         return 0;
     }
+
     Command queued = command;
-    queued.id = nextId_;
-    queued.power = power;
-    nextId_ = nextId_ == UINT32_MAX ? 1 : nextId_ + 1;  // 0 is never used
-    queue_.push_back(queued);
+    queued.id = takeId();
+    if (isMotion(queued.type))
+    {
+        queued.power = power;
+        queue_.push_back(queued);
+        return queued.id;
+    }
+    queued.power = 0;
+    if (queued.type != CommandType::Configure)
+        dropQueue(std::string(toString(queued.type)) + " requested");  // the robot drops its queue too
+    urgent_.push_back(queued);
     return queued.id;
+}
+
+uint32_t RobotLink::configure(const std::string &key, const std::string &value, std::string *error)
+{
+    auto reject = [error](const std::string &why) {
+        if (error)
+            *error = why;
+        return 0U;
+    };
+
+    std::optional<uint32_t> current;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto it = status_.settings.find(key);
+        if (it != status_.settings.end())
+            current = it->second;
+    }
+    if (!current)
+        return reject("unknown setting '" + key + "' (settings come with enter_debug)");
+
+    const char *text = value.c_str();
+    char *end = nullptr;
+    errno = 0;
+    Command command{CommandType::Configure};
+    command.key = key;
+    if (looksLikeFloat(*current))
+    {
+        const float f = std::strtof(text, &end);
+        if (end == text || *end != '\0' || errno == ERANGE || !std::isfinite(f))
+            return reject("'" + key + "' is a float setting, '" + value + "' is not a float");
+        std::memcpy(&command.setting, &f, sizeof(f));
+    }
+    else
+    {
+        const bool negative = value.find('-') != std::string::npos;
+        const unsigned long long n = std::strtoull(text, &end, 10);
+        if (negative || end == text || *end != '\0' || errno == ERANGE || n > UINT32_MAX)
+            return reject("'" + key + "' is an integer setting (now " + std::to_string(*current) + "), '" + value +
+                          "' is not a non-negative integer");
+        command.setting = static_cast<uint32_t>(n);
+    }
+    return enqueue(command, error);
 }
 
 std::size_t RobotLink::clearQueue()
@@ -135,6 +274,7 @@ LinkStatus RobotLink::status() const
     std::lock_guard<std::mutex> lock(mutex_);
     LinkStatus s = status_;
     s.queue_length = queue_.size();
+    s.pending_requests = urgent_.size() + pending_.size();
     s.seconds_since_last_packet = havePacket_ ? seconds(Clock::now() - lastPacket_) : -1.0;
     return s;
 }
@@ -184,22 +324,27 @@ void RobotLink::onConnected()
 void RobotLink::onDisconnected()
 {
     std::lock_guard<std::mutex> lock(mutex_);
-    const bool isFault = running_;
+    const bool isFault = running_ && !status_.rebooting;
     const std::string reason = !dropReason_.empty() ? dropReason_
+                               : status_.rebooting  ? "robot is rebooting"
                                : isFault            ? "robot closed the connection or receive error"
                                                     : "bridge stopped";
     dropReason_.clear();
     status_.peer.clear();
     status_.robot_state.reset();
+    status_.rebooting = false;
     havePacket_ = false;
+    incomingSettings_.clear();
     if (status_.current_command)
         finish(false, "connection lost");
+    failUnanswered("connection lost");
     if (isFault)
     {
         ++status_.faults;
         status_.last_error = reason;
-        dropQueue("connection lost");
     }
+    if (running_)
+        dropQueue("connection lost");
     say(isFault, "robot disconnected: " + reason);
     setState(LinkState::WaitingForConnection);
 }
@@ -221,21 +366,50 @@ void RobotLink::onResponse(const ResponseFrame &response)
 {
     onPacket();
     std::lock_guard<std::mutex> lock(mutex_);
-    if (!status_.current_command || status_.current_command->id != response.id)
+    const bool ok = response.status == 0;
+
+    if (status_.current_command && status_.current_command->id == response.id)
     {
-        // e.g. the answer to a command that already failed here (timeout, reconnect)
-        say(true, "response for request #" + std::to_string(response.id) + " that is not executing - ignored");
+        if (ok)
+        {
+            finish(true, "", response.time_ms);
+        }
+        else if (response.id == cancelledId_)
+        {
+            finish(false, "cancelled", response.time_ms);  // stopped on request, not a fault
+        }
+        else
+        {
+            ++status_.faults;
+            status_.last_error = "robot rejected or failed " + describe(*status_.current_command);
+            finish(false, "robot reported failure", response.time_ms);
+            dropQueue("previous command failed");  // the next commands assume this one was done
+        }
         return;
     }
-    if (response.status == 0)
+
+    for (auto it = pending_.begin(); it != pending_.end(); ++it)
     {
-        finish(true, "", response.time_ms);
+        if (it->command.id != response.id)
+            continue;
+        const Command command = it->command;
+        pending_.erase(it);
+        std::string reason;
+        if (!ok)
+            reason = command.type == CommandType::Configure    ? "robot rejected it (unknown key or not in DEBUG)"
+                     : command.type == CommandType::EnterDebug ? "replaced by a newer enter_debug"
+                                                               : "robot reported failure";
+        complete(command, ok, reason, response.time_ms);
+        if (ok && command.type == CommandType::Reboot)
+        {
+            status_.rebooting = true;
+            rebootAt_ = Clock::now();
+        }
         return;
     }
-    ++status_.faults;
-    status_.last_error = "robot rejected or failed " + describe(*status_.current_command);
-    finish(false, "robot reported failure", response.time_ms);
-    dropQueue("previous command failed");  // the next commands assume this one was done
+
+    // e.g. the answer to a command that already failed here (timeout, reconnect)
+    say(true, "response for request #" + std::to_string(response.id) + " that is not executing - ignored");
 }
 
 void RobotLink::onState(RobotState state)
@@ -262,6 +436,21 @@ void RobotLink::onState(RobotState state)
     }
 }
 
+// All SETTING packets come before the RESPONSE of the enter debug request.
+void RobotLink::onSetting(const SettingFrame &setting)
+{
+    onPacket();
+    std::lock_guard<std::mutex> lock(mutex_);
+    incomingSettings_[setting.key] = setting.value;
+    if (!setting.is_last)
+        return;
+    status_.settings = incomingSettings_;
+    incomingSettings_.clear();
+    say(false, "received " + std::to_string(status_.settings.size()) + " robot settings");
+    if (onSettings)
+        onSettings(status_.settings);
+}
+
 // ---------------------------------------------------------------------------
 // Control thread - sending commands + watchdog
 // ---------------------------------------------------------------------------
@@ -275,6 +464,33 @@ void RobotLink::controlLoop()
     }
 }
 
+// Sends cancel / reboot / enter debug / configure. Returns false when sending failed.
+bool RobotLink::sendUrgent(Clock::time_point now)
+{
+    while (!urgent_.empty())
+    {
+        const Command command = urgent_.front();
+        urgent_.pop_front();
+        uint8_t request[kRequestSize];
+        encodeRequest(command, request);
+        ++status_.commands_sent;
+        if (!server_.sendData(request, sizeof(request)))
+        {
+            complete(command, false, "send failed", std::nullopt);
+            status_.last_error = "send failed";
+            dropReason_ = "sending " + describe(command) + " failed";
+            return false;
+        }
+        if (command.type == CommandType::EnterDebug)
+            incomingSettings_.clear();
+        if (command.type != CommandType::Configure && status_.current_command)
+            cancelledId_ = status_.current_command->id;  // the robot answers it as failed
+        pending_.push_back({command, now});
+        say(false, "sent " + describe(command));
+    }
+    return true;
+}
+
 void RobotLink::tick()
 {
     bool drop = false;
@@ -284,69 +500,100 @@ void RobotLink::tick()
         const double silence = seconds(now - lastPacket_);
         const double elapsed = seconds(now - sentAt_);
 
-        switch (status_.state)
+        if (status_.state != LinkState::WaitingForConnection && !sendUrgent(now))
         {
-        case LinkState::WaitingForConnection:
-            break;
+            if (status_.current_command)
+                finish(false, "send failed");
+            drop = true;
+        }
 
-        case LinkState::Idle:
-            if (silence > config_.idle_timeout_s)
-            {
-                fault("no data from the robot for " + std::to_string(silence) + " s");
-            }
-            else if (status_.robot_state == RobotState::Failure)
-            {
-                if (!queue_.empty())
-                {
-                    status_.last_error = "robot is in FAILURE state";
-                    dropQueue(status_.last_error);
-                }
-            }
-            else if (status_.robot_state == RobotState::Processing || status_.robot_state == RobotState::Calibrating)
-            {
-                // robot still busy (e.g. a request from before a reconnect) - wait for READY
-            }
-            else if (havePacket_ && !queue_.empty())
-            {
-                const Command command = queue_.front();
-                queue_.pop_front();
-                uint8_t request[kRequestSize];
-                encodeRequest(command, request);
-                status_.current_command = command;
-                ++status_.commands_sent;
-                if (!server_.sendData(request, sizeof(request)))
-                {
-                    finish(false, "send failed");
-                    status_.last_error = "send failed";
-                    dropReason_ = "sending " + describe(command) + " failed";
-                    drop = true;
-                    break;
-                }
-                timeout_s_ = (command.type == CommandType::Move ? config_.max_move_time_s
-                                                                : config_.max_rotation_time_s) +
-                             config_.response_margin_s;
-                sentAt_ = now;
-                sawProcessing_ = false;
-                setState(LinkState::Executing);
-                say(false, "sent " + describe(command) + ", " + std::to_string(queue_.size()) + " more in buffer");
-            }
-            break;
+        while (!pending_.empty() && seconds(now - pending_.front().sentAt) > config_.response_margin_s)
+        {
+            const Command command = pending_.front().command;
+            pending_.pop_front();
+            ++status_.faults;
+            status_.last_error = "no response to " + describe(command);
+            complete(command, false, "no response after " + std::to_string(config_.response_margin_s) + " s",
+                     std::nullopt);
+        }
 
-        case LinkState::Executing:
-            if (silence > config_.idle_timeout_s)
-                fault("robot stopped sending data during " + describe(*status_.current_command));
-            else if (elapsed > timeout_s_)
-                fault("no response to " + describe(*status_.current_command) + " after " +
-                      std::to_string(elapsed) + " s");
-            break;
-
-        case LinkState::Unresponsive:
-            if (seconds(now - stateSince_) > config_.drop_after_s && dropReason_.empty())
+        if (status_.rebooting)
+        {
+            // the robot stops sending without closing the socket - close it and wait for the reconnect
+            if (!drop && seconds(now - rebootAt_) > kRebootCloseAfterS && dropReason_.empty())
             {
-                dropReason_ = "robot unresponsive - closing the connection, waiting for reconnect";
+                dropReason_ = "robot is rebooting";
                 drop = true;
             }
-            break;
+        }
+        else if (!drop)
+        {
+            switch (status_.state)
+            {
+            case LinkState::WaitingForConnection:
+                break;
+
+            case LinkState::Idle:
+                if (silence > config_.idle_timeout_s)
+                {
+                    fault("no data from the robot for " + std::to_string(silence) + " s");
+                }
+                else if (status_.robot_state == RobotState::Failure || status_.robot_state == RobotState::Debug)
+                {
+                    if (!queue_.empty())
+                    {
+                        status_.last_error = std::string("robot is in ") + ::toString(*status_.robot_state) + " state";
+                        dropQueue(status_.last_error);
+                    }
+                }
+                else if (status_.robot_state == RobotState::Processing ||
+                         status_.robot_state == RobotState::Calibrating)
+                {
+                    // robot still busy (e.g. a request from before a reconnect) - wait for READY
+                }
+                else if (havePacket_ && pending_.empty() && !queue_.empty())
+                {
+                    const Command command = queue_.front();
+                    queue_.pop_front();
+                    uint8_t request[kRequestSize];
+                    encodeRequest(command, request);
+                    status_.current_command = command;
+                    ++status_.commands_sent;
+                    if (!server_.sendData(request, sizeof(request)))
+                    {
+                        finish(false, "send failed");
+                        status_.last_error = "send failed";
+                        dropReason_ = "sending " + describe(command) + " failed";
+                        drop = true;
+                        break;
+                    }
+                    timeout_s_ = (command.type == CommandType::Move ? config_.max_move_time_s
+                                                                    : config_.max_rotation_time_s) +
+                                 config_.response_margin_s;
+                    sentAt_ = now;
+                    sawProcessing_ = false;
+                    setState(LinkState::Executing);
+                    say(false,
+                        "sent " + describe(command) + ", " + std::to_string(queue_.size()) + " more in buffer");
+                }
+                break;
+
+            case LinkState::Executing:
+                if (silence > config_.idle_timeout_s)
+                    fault("robot stopped sending data during " + describe(*status_.current_command));
+                else if (elapsed > timeout_s_)
+                    fault("no response to " + describe(*status_.current_command) + " after " +
+                          std::to_string(elapsed) + " s");
+                break;
+
+            case LinkState::Unresponsive:
+                if (seconds(now - stateSince_) > config_.drop_after_s && dropReason_.empty())
+                {
+                    dropReason_ = "robot unresponsive - closing the connection, waiting for reconnect";
+                    drop = true;
+                }
+                break;
+            }
         }
     }
     if (drop)
@@ -364,18 +611,26 @@ void RobotLink::fault(const std::string &reason)
     setState(LinkState::Unresponsive);
 }
 
+// Reports the result of a command that was sent to the robot.
+void RobotLink::complete(const Command &command, bool ok, const std::string &reason,
+                         std::optional<uint32_t> robotTimeMs)
+{
+    ++(ok ? status_.commands_completed : status_.commands_failed);
+    std::string message = describe(command) + (ok ? " completed" : " FAILED: " + reason);
+    if (robotTimeMs)
+        message += " (robot: " + std::to_string(*robotTimeMs) + " ms)";
+    say(!ok && reason != "cancelled", message);
+    if (onResult)
+        onResult({command, ok, ok ? "" : reason, robotTimeMs});
+}
+
 void RobotLink::finish(bool ok, const std::string &reason, std::optional<uint32_t> robotTimeMs)
 {
     if (!status_.current_command)
         return;
-    ++(ok ? status_.commands_completed : status_.commands_failed);
-    std::string message = describe(*status_.current_command) + (ok ? " completed" : " FAILED: " + reason);
-    if (robotTimeMs)
-        message += " (robot: " + std::to_string(*robotTimeMs) + " ms)";
-    say(!ok, message);
-    if (onResult)
-        onResult({*status_.current_command, ok, ok ? "" : reason, robotTimeMs});
+    const Command command = *status_.current_command;
     status_.current_command.reset();
+    complete(command, ok, reason, robotTimeMs);
     if (status_.state == LinkState::Executing)
         setState(LinkState::Idle);
 }
@@ -390,6 +645,18 @@ void RobotLink::dropQueue(const std::string &reason)
         if (onResult)
             onResult({c, false, "not sent: " + reason, std::nullopt});
     queue_.clear();
+}
+
+// Cancel / reboot / enter debug / configure that will not get a RESPONSE any more.
+void RobotLink::failUnanswered(const std::string &reason)
+{
+    for (const Command &c : urgent_)
+        if (onResult)
+            onResult({c, false, "not sent: " + reason, std::nullopt});
+    urgent_.clear();
+    for (const Pending &p : pending_)
+        complete(p.command, false, reason, std::nullopt);
+    pending_.clear();
 }
 
 void RobotLink::setState(LinkState state)
