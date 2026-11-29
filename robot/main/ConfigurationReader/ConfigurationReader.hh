@@ -20,6 +20,7 @@ public:
     esp_err_t eraseConfigFromNVS();
     std::map<std::string, uint32_t> &getConfigRef();
     uint32_t get(const std::string key);
+    esp_err_t set(const std::string &key, uint32_t value);
 
 private:
     esp_err_t initNVS();

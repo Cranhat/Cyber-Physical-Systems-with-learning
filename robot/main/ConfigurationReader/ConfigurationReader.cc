@@ -17,6 +17,50 @@ uint32_t ConfigurationReader::get(const std::string key)
     return config[key];
 }
 
+esp_err_t ConfigurationReader::set(const std::string &key, uint32_t value)
+{
+    const auto entry = config.find(key);
+    if (entry == config.end())
+    {
+        ESP_LOGW(TAG, "Unknown key '%s'", key.c_str());
+        return ESP_ERR_NOT_FOUND;
+    }
+    if (key.size() >= NVS_KEY_NAME_MAX_SIZE)
+    {
+        ESP_LOGE(TAG, "Invalid key '%s' (1-%d characters allowed)", key.c_str(), NVS_KEY_NAME_MAX_SIZE - 1);
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    esp_err_t err = initNVS();
+    if (err != ESP_OK)
+    {
+        return err;
+    }
+
+    nvs_handle_t handle;
+    err = nvs_open(nvsNamespace, NVS_READWRITE, &handle);
+    if (err != ESP_OK)
+    {
+        ESP_LOGE(TAG, "nvs_open failed: %s", esp_err_to_name(err));
+        return err;
+    }
+
+    err = nvs_set_u32(handle, key.c_str(), value);
+    if (err == ESP_OK)
+    {
+        err = nvs_commit(handle);
+    }
+    nvs_close(handle);
+    if (err != ESP_OK)
+    {
+        ESP_LOGE(TAG, "Storing %s failed: %s", key.c_str(), esp_err_to_name(err));
+        return err;
+    }
+
+    entry->second = value;
+    return ESP_OK;
+}
+
 esp_err_t ConfigurationReader::initNVS()
 {
     esp_err_t err = nvs_flash_init();

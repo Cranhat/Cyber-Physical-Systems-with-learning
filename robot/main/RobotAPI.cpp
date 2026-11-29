@@ -1,5 +1,6 @@
 #include "RobotAPI.hpp"
 
+#include "esp_system.h"
 #include "freertos/task.h"
 #include <cstring>
 #include <functional>
@@ -10,13 +11,16 @@ namespace
     constexpr uint8_t requestPacketType = 0x51;
     constexpr uint8_t responsePacketType = 0x52;
     constexpr uint8_t statePacketType = 0x53;
+    constexpr uint8_t settingPacketType = 0x55;
     constexpr auto stateSendInterval = std::chrono::seconds(10);
 
     constexpr UBaseType_t requestTaskPriority = 6;
     constexpr uint32_t requestTaskStackSize = 4096;
+    constexpr TickType_t rebootDelay = pdMS_TO_TICKS(1000);
 }
 
-RobotAPI::RobotAPI(Robot &robot) : robot(robot), dataExchanger(robot.dataExchanger)
+RobotAPI::RobotAPI(Robot &robot, ConfigurationReader &configurationReader)
+    : robot(robot), dataExchanger(robot.dataExchanger), configurationReader(configurationReader)
 {
     requestQueue = xQueueCreate(maxQueuedRequests, sizeof(Request));
     responseQueue = xQueueCreate(maxPendingResponses, sizeof(Response));
@@ -33,14 +37,33 @@ void RobotAPI::onRequest()
 {
     std::memcpy(&request, receiveBuffer, sizeof(request));
 
-    // Handled right away, queued it would wait for the move it should stop
-    if (request.type == cancel)
+    switch (request.type)
     {
+    case cancel:
         cancelRequests();
         queueResponse(request.id, succeded, 0);
         return;
+    case reboot:
+        cancelRequests();
+        queueResponse(request.id, succeded, 0);
+        scheduleReboot();
+        return;
+    case enterDebug:
+        enterDebugMode(request.id);
+        return;
+    case configure:
+        queueResponse(request.id, configureSetting(request) ? succeded : failed, 0);
+        return;
+    default:
+        break;
     }
 
+    if (robot.getState() == Debug)
+    {
+        printf("Robot in debug, request %lu rejected\n", static_cast<unsigned long>(request.id));
+        queueResponse(request.id, failed, 0);
+        return;
+    }
     if (robot.getState() == Failure)
     {
         printf("Robot in failure, request %lu rejected\n", static_cast<unsigned long>(request.id));
@@ -52,6 +75,53 @@ void RobotAPI::onRequest()
         printf("Request queue full, request %lu rejected\n", static_cast<unsigned long>(request.id));
         queueResponse(request.id, failed, 0);
     }
+}
+
+void RobotAPI::scheduleReboot()
+{
+    printf("Reboot requested\n");
+    xTaskCreate([](void *)
+                {
+                    vTaskDelay(rebootDelay);
+                    esp_restart();
+                },
+                "reboot", 2048, nullptr, requestTaskPriority, nullptr);
+}
+
+void RobotAPI::enterDebugMode(uint32_t id)
+{
+    robot.setState(Debug);
+    cancelRequests();
+    printf("Robot entered debug state\n");
+
+    if (debugResponsePending)
+    {
+        queueResponse(debugRequestId, failed, 0);
+    }
+
+    const auto &config = configurationReader.getConfigRef();
+    pendingSettings.assign(config.begin(), config.end());
+    nextSetting = 0;
+    debugRequestId = id;
+    debugResponsePending = true;
+}
+
+bool RobotAPI::configureSetting(const Request &configureRequest)
+{
+    if (robot.getState() != Debug)
+    {
+        printf("Robot not in debug, configure %lu rejected\n", static_cast<unsigned long>(configureRequest.id));
+        return false;
+    }
+
+    const std::string key(configureRequest.key, strnlen(configureRequest.key, settingKeySize));
+    if (configurationReader.set(key, configureRequest.value) != ESP_OK)
+    {
+        printf("Setting %s not configured\n", key.c_str());
+        return false;
+    }
+    printf("Setting %s = %lu stored, used after reboot\n", key.c_str(), static_cast<unsigned long>(configureRequest.value));
+    return true;
 }
 
 void RobotAPI::requestTask(void *arg)
@@ -144,9 +214,38 @@ void RobotAPI::queueResponse(uint32_t id, ResponseStatus status, uint32_t timeIn
     }
 }
 
+int RobotAPI::writeSettings(int length)
+{
+    int written = 0;
+    while (written < maxSettingsPerSend && nextSetting < pendingSettings.size())
+    {
+        const auto &[key, value] = pendingSettings[nextSetting];
+        nextSetting++;
+
+        SettingFrame frame{};
+        frame.type = settingPacketType;
+        std::strncpy(frame.key, key.c_str(), settingKeySize);
+        frame.value = value;
+        frame.isLast = nextSetting == pendingSettings.size() ? 1 : 0;
+
+        std::memcpy(sendBuffer + length, &frame, sizeof(frame));
+        length += settingPacketSize;
+        written++;
+    }
+
+    if (debugResponsePending && nextSetting == pendingSettings.size())
+    {
+        queueResponse(debugRequestId, succeded, 0);
+        debugResponsePending = false;
+        pendingSettings.clear();
+        nextSetting = 0;
+    }
+    return length;
+}
+
 int RobotAPI::sendStatus()
 {
-    int length = 0;
+    int length = writeSettings(0);
 
     const State state = robot.getState();
 

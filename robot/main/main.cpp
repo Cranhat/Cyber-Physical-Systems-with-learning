@@ -73,11 +73,11 @@ void app_main()
     static ConfigurationReader reader;
     reader.readConfig();
 
-    const auto leftWheelRadius = to_float(reader.get("leftWheelRadius"));
+    const auto leftWheelRadius = to_float(reader.get("leftWheelRad"));
     static Encoder encoderLeft(1, 7, GPIO_NUM_1, GPIO_NUM_2, leftWheelRadius, 50.0F / 50.0F); // motor 1 {10, 11}, encoders A - 1, B - 2
     static Motor motorLeft(GPIO_NUM_11, GPIO_NUM_10, encoderLeft, pwm);             // Motor 1
 
-    const auto rightWheelRadius = to_float(reader.get("rightWheelRadius"));
+    const auto rightWheelRadius = to_float(reader.get("rightWheelRad"));
     // Right motor is mirrored, so channels are swapped to count positive when driving forward
     static Encoder encoderRight(2, 7, GPIO_NUM_5, GPIO_NUM_4, rightWheelRadius, 50.0F / 50.0F); // motor 2 {12, 13}, encoders A - 5, B - 4
     static Motor motorRight(GPIO_NUM_12, GPIO_NUM_13, encoderRight, pwm);            // Motor 2
@@ -88,7 +88,7 @@ void app_main()
     motorManager.addMotor(config::rightMotor, motorRight);
 
     static Robot robot{dataExchanger, accelerometer, leds, lidar, motorManager};
-    static RobotAPI robotAPI{robot};
+    static RobotAPI robotAPI{robot, reader};
 
     dataExchanger.appendToSending(std::bind(&Lidar::receiveData, &lidar), lidar.data);
     dataExchanger.appendToSending(std::bind(&MotionEstimator::sendVelocity, &motionEstimator), motionEstimator.velocityData);

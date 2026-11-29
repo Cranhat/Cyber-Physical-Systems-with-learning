@@ -23,6 +23,7 @@ Current TYPEs:
   RESPONSE       0x52    13 bytes
   STATE          0x53     5 bytes
   LIDAR          0x54    47 bytes
+  SETTING        0x55    22 bytes
   VELOCITY       0x56    13 bytes
   ANGLE          0x41    13 bytes
 
@@ -42,12 +43,25 @@ TOTAL PACKET SIZE:  13 bytes including TYPE
 
 STATE binary packet protocol (on every state change and every 10 s):
 
-- State: 4 bytes, uint32, 0 - Idle, 1 - Calibrating, 2 - Ready, 3 - Processing, 4 - Failure
+- State: 4 bytes, uint32, 0 - Idle, 1 - Calibrating, 2 - Ready, 3 - Processing, 4 - Failure,
+         5 - Debug (left only by reboot)
 
 TOTAL PAYLOAD SIZE: 4 bytes
 TOTAL PACKET SIZE:  5 bytes including TYPE
 
 Response of a finished request is always sent before the state change it causes.
+
+SETTING binary packet protocol (after ENTER DEBUG request, one packet per setting):
+
+- Key:     16 bytes, char, setting name, rest filled with '\0'
+           (no '\0' at the end when name takes all 16 bytes)
+- Value:   4 bytes, uint32, floats are sent as their IEEE-754 bits
+- Is last: 1 byte, uint8, 1 for the last setting, otherwise 0
+
+TOTAL PAYLOAD SIZE: 21 bytes
+TOTAL PACKET SIZE:  22 bytes including TYPE
+
+All settings are sent before RESPONSE of the ENTER DEBUG request.
 
 LIDAR binary packet protocol:
 
@@ -97,24 +111,39 @@ Binary packet protocol, same as robot -> computer:
 Current TYPEs:
   TYPE           CODE    TOTAL PACKET SIZE (including TYPE)
 
-  REQUEST        0x51    18 bytes
+  REQUEST        0x51    38 bytes
 
 Robot skips bytes until it finds TYPE, so after a lost or extra byte
 following requests are read correctly again.
 
-REQUEST binary packet protocol:
+REQUEST binary packet protocol (one frame for every request type,
+fields not used by the type are ignored and can be 0):
 
-- Type:           4 bytes, uint32, 0 - move, 1 - rotate,
-                  2 - stop (reserved, not implemented yet, answered as failed)
+- Type:           4 bytes, uint32, 0 - move, 1 - rotate, 2 - cancel, 3 - reboot,
+                  4 - enter debug, 5 - configure
 - Distance:       4 bytes, float, distance for move (m, negative - backward)
 - Rotation angle: 4 bytes, float, angle for rotate (degrees, clockwise positive)
 - Id:             4 bytes, uint32, returned in RESPONSE
-- Power mode:     1 byte, uint8, max PWM duty x/255, at least 100
+- Power mode:     1 byte, uint8, move and rotate, max PWM duty x/255, at least 100
                   (100 - ultraSlow, 150 - slow, 180 - normal, 200 - mediumFast, 220 - fast, 255 - overdrive)
+- Key:            16 bytes, char, configure, setting name (at most 15 characters), rest filled with '\0'
+- Value:          4 bytes, uint32, configure, new value (floats as their IEEE-754 bits)
 
-TOTAL PAYLOAD SIZE: 17 bytes
-TOTAL PACKET SIZE:  18 bytes including TYPE
+TOTAL PAYLOAD SIZE: 37 bytes
+TOTAL PACKET SIZE:  38 bytes including TYPE
 
-Requests are queued (up to 8) and executed one at a time.
-Request is answered as failed at once when the queue is full or robot is in Failure,
-and after it is taken from the queue when its type is unknown or its power mode is lower than 100.
+Move and rotate are queued (up to 8) and executed one at a time.
+They are answered as failed at once when the queue is full or robot is in Failure or Debug,
+and after they are taken from the queue when power mode is lower than 100.
+Unknown type is answered as failed.
+
+Cancel, reboot, enter debug and configure are handled at once, without the queue:
+- Cancel:      queued requests are dropped and answered as failed, current move stops
+               and is answered as failed, then cancel is answered as succeeded.
+- Reboot:      cancels like cancel, robot restarts about 1 s after the response.
+               It is the only way out of Debug.
+- Enter debug: cancels like cancel, state changes to Debug, robot sends all settings
+               (SETTING packets) and then answers as succeeded. Sent again, settings
+               are sent again and the previous enter debug is answered as failed.
+- Configure:   only in Debug, otherwise failed. Stores Value under Key in robot memory,
+               failed for unknown key. Robot keeps using old values until reboot.

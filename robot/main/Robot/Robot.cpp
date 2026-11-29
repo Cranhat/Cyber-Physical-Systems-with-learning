@@ -50,7 +50,10 @@ void Robot::clearCancel()
 
 void Robot::setState(State newState)
 {
-    state.store(newState);
+    State current = state.load();
+    while (current != Debug && !state.compare_exchange_weak(current, newState))
+    {
+    }
 }
 
 State Robot::getState() const

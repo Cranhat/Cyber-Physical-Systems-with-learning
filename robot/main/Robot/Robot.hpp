@@ -14,7 +14,8 @@ enum State : uint32_t
     Calibrating,
     Ready,
     Processing,
-    Failure
+    Failure,
+    Debug
 };
 static_assert(sizeof(State) == 4);
 
@@ -34,7 +35,7 @@ public:
     // Stops current move, safe to call from other tasks
     void cancelMove();
     void clearCancel();
-    // State is atomic
+    // State is atomic, Debug is kept until reboot
     void setState(State newState);
     State getState() const;
 
