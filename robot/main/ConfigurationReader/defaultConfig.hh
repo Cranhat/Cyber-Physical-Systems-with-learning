@@ -8,8 +8,8 @@
 const std::map<std::string, uint32_t> defaultConfig = {
     {"minDriveDuty", 100},
     {"minRotationDuty", 80},
-    {"leftWheelRadius", std::bit_cast<uint32_t>(static_cast<float>(0.016))},
-    {"rightWheelRadius", std::bit_cast<uint32_t>(static_cast<float>(0.016))},
+    {"leftWheelRad", std::bit_cast<uint32_t>(static_cast<float>(0.016))},  // wheel radius (m)
+    {"rightWheelRad", std::bit_cast<uint32_t>(static_cast<float>(0.016))}, // wheel radius (m)
     {"wheelTrack", std::bit_cast<uint32_t>(static_cast<float>(0.162))}, // distance between wheels (m)
     {"rampSteps", 20},                                                  // steps of duty ramp at move start
 
