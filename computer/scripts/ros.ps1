@@ -15,6 +15,11 @@
 #   computer\scripts\ros.cmd save_map room   saves computer\maps\room.pgm/.yaml + room.posegraph/.data
 #   computer\scripts\ros.cmd rviz         RViz2 window (WSLg); "rviz odom" after a start without SLAM
 #   computer\scripts\ros.cmd clear
+#   computer\scripts\ros.cmd cancel       stop the current move on the robot, drop the buffer
+#   computer\scripts\ros.cmd debug        robot to DEBUG, prints all settings (reboot leaves DEBUG)
+#   computer\scripts\ros.cmd settings     last settings received
+#   computer\scripts\ros.cmd reboot
+#   computer\scripts\ros.cmd config       settings page on http://localhost:8000 (computer/Configurator/)
 #   computer\scripts\ros.cmd shell
 #   computer\scripts\ros.cmd stop
 #   computer\scripts\ros.cmd rebuild
@@ -29,8 +34,8 @@ param(
 
 $computer = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $container = "robot_bridge"
-# the tag follows the Dockerfile, so a changed Dockerfile (e.g. new packages) builds a new image
-$image = "robot_bridge:jazzy-" + (Get-FileHash (Join-Path $PSScriptRoot "Dockerfile")).Hash.Substring(0, 8).ToLower()
+# tagged with the Dockerfile hash, so a changed Dockerfile builds a new image
+$image = "robot_bridge:jazzy-" + (Get-FileHash (Join-Path $PSScriptRoot "Dockerfile") -Algorithm SHA1).Hash.Substring(0, 8).ToLower()
 $maps = Join-Path $computer "maps"
 $volume = "robot_bridge_ws"
 $ros = "source /opt/ros/jazzy/setup.bash && source /ws/install/setup.bash"
@@ -86,6 +91,14 @@ switch ($Action) {
         exit 0
     }
     "clear"   { Invoke-Ros "ros2 service call /robot_bridge/clear_queue std_srvs/srv/Trigger" }
+    "cancel"  { Invoke-Ros "ros2 service call /robot_bridge/cancel std_srvs/srv/Trigger" }
+    "reboot"  { Invoke-Ros "ros2 service call /robot_bridge/reboot std_srvs/srv/Trigger" }
+    "debug"   { Invoke-Ros "ros2 service call /robot_bridge/enter_debug std_srvs/srv/Trigger && sleep 1 && ros2 topic echo --once /robot_bridge/settings" }
+    "settings" { Invoke-Ros "ros2 topic echo --once /robot_bridge/settings" }
+    "config"  {
+        Write-Host "== settings page: http://localhost:8000  (Ctrl+C stops it)"
+        Invoke-Ros "python3 /ws/src/robot_bridge/Configurator/main.py --host 0.0.0.0 --default-config /robot_config/defaultConfig.hh"
+    }
     "shell"   { Invoke-Ros "exec bash" }
     "stop"    { cmd /c "docker rm -f $container >nul 2>&1"; Write-Host "container removed"; exit 0 }
     "rebuild" {
@@ -114,7 +127,10 @@ if ($LASTEXITCODE -ne 0) {
 cmd /c "docker rm -f $container >nul 2>&1"
 # sources read-only, /ws (build, install, log) in a volume; the port is published so the robot can connect
 New-Item -ItemType Directory -Force $maps | Out-Null
-docker run -d --name $container -p "${port}:3000" -v "${volume}:/ws" -v "${computer}:/ws/src/robot_bridge:ro" -v "${maps}:/maps" `
+# the robot's defaultConfig.hh for `ros.cmd config` (Configurator/ comes with computer/), its page on 127.0.0.1:8000 only
+$robotConfig = Join-Path $RepoDir "robot\main\ConfigurationReader"
+docker run -d --name $container -p "${port}:3000" -p "127.0.0.1:8000:8000" -v "${volume}:/ws" `
+    -v "${computer}:/ws/src/robot_bridge:ro" -v "${robotConfig}:/robot_config:ro" -v "${maps}:/maps" `
     -v /run/desktop/mnt/host/wslg/.X11-unix:/tmp/.X11-unix -v /run/desktop/mnt/host/wslg:/mnt/wslg `
     $image sleep infinity | Out-Null
 if ($LASTEXITCODE -ne 0) { Write-Host "FAIL  docker run (is port $port already used?)" -ForegroundColor Red; exit 1 }
@@ -136,7 +152,7 @@ try {
     }
 
     Write-Host "== node on port $port, waiting for the robot. Ctrl+C stops it."
-    Write-Host "   commands from a 2nd terminal: computer\scripts\ros.cmd move 0.2 | rotate 90 | status | result | rviz"
+    Write-Host "   commands from a 2nd terminal: computer\scripts\ros.cmd move 0.2 | rotate 90 | status | result | rviz | config"
     $slam = if ($Action -eq "bridge") { "false" } else { "true" }
     if ($slam -eq "true") { Write-Host "   SLAM: slam_toolbox publishes /map and TF map -> odom; save it with: computer\scripts\ros.cmd save_map room" }
     docker exec @tty $container bash -c "$ros && ros2 launch robot_bridge robot_bridge.launch.xml slam:=$slam"

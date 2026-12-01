@@ -11,6 +11,9 @@
 #   ./computer/scripts/ros.sh save_map room saves computer/maps/room.pgm/.yaml + room.posegraph/.data
 #   ./computer/scripts/ros.sh view          RViz2 only, next to a running node ("view odom" without SLAM)
 #
+#   ./computer/scripts/ros.sh cancel | reboot | debug | settings
+#   ./computer/scripts/ros.sh config       settings page on http://localhost:8000 (computer/Configurator/)
+#
 # SLAM needs: sudo apt install ros-$ROS_DISTRO-slam-toolbox ros-$ROS_DISTRO-nav2-map-server ros-$ROS_DISTRO-rviz2
 #
 # Workspace: $ROBOT_BRIDGE_WS (default ~/robot_bridge_ws), the package is symlinked into its src/.
@@ -46,6 +49,14 @@ case "${1:-start}" in
         ros ros2 service call /slam_toolbox/serialize_map slam_toolbox/srv/SerializePoseGraph "{filename: '$maps/$2'}"
         echo "saved $maps/$2.*"; exit ;;
     view)   ros ros2 run rviz2 rviz2 -d "$ws/install/robot_bridge/share/robot_bridge/config/robot_bridge.rviz" -f "${2:-map}"; exit ;;
+    cancel) ros ros2 service call /robot_bridge/cancel std_srvs/srv/Trigger; exit ;;
+    reboot) ros ros2 service call /robot_bridge/reboot std_srvs/srv/Trigger; exit ;;
+    debug)  ros ros2 service call /robot_bridge/enter_debug std_srvs/srv/Trigger; sleep 1; ros ros2 topic echo --once /robot_bridge/settings; exit ;;
+    settings) ros ros2 topic echo --once /robot_bridge/settings; exit ;;
+    config)
+        python3 -c "import fastapi, uvicorn" 2> /dev/null || { echo "FAIL  needs FastAPI: sudo apt install python3-fastapi python3-uvicorn"; exit 1; }
+        echo "== settings page: http://localhost:8000  (Ctrl+C stops it)"
+        ros python3 "$computer/Configurator/main.py"; exit ;;
     start|bridge|rviz) ;;
     *)      echo "FAIL  unknown action '$1' (see the top of $0)"; exit 1 ;;
 esac
@@ -59,9 +70,11 @@ echo "== colcon build ${args[*]}"
 colcon build --packages-select robot_bridge "${args[@]}"
 source install/setup.bash
 
-# server address the firmware connects to (robot/main/main.cpp)
+# server address the firmware connects to (robot/.env, or .env.example when there is no .env)
 main="$computer/../robot/main/main.cpp"
-ip=$(grep -oP 'DataExchanger\s+\w+\(\s*"\K[\d.]+' "$main" 2> /dev/null || true)
+env="$computer/../robot/.env"
+[ -f "$env" ] || env="$computer/../robot/.env.example"
+ip=$(grep -oP '^\s*SERVER_IP\s*=\s*"?\K[\d.]+' "$env" 2> /dev/null || true)
 grep -q 'wifiEnabled\s*=\s*true' "$main" 2> /dev/null || echo "WARN  firmware has wifiEnabled = false: the robot will not connect"
 if [ -n "$ip" ] && ! hostname -I | tr ' ' '\n' | grep -qx "$ip"; then
     echo "WARN  robot connects to $ip, this PC has: $(hostname -I)"

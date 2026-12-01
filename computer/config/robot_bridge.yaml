@@ -4,10 +4,10 @@ robot_bridge:
     idle_timeout: 1.0                # [s] no data while idle -> UNRESPONSIVE
     drop_after: 5.0                  # [s] UNRESPONSIVE this long -> close socket, wait for reconnect
     max_queue: 32                    # command buffer size
-    max_move_time: 20.0              # [s] robot ends a move itself after this (robot/main/Config.hpp maxMoveTime)
-    max_rotation_time: 10.0          # [s] robot ends a rotation itself after this (maxRotationTime)
+    max_move_time: 20.0              # [s] robot ends a move itself after this
+    max_rotation_time: 10.0          # [s] robot ends a rotation itself after this
     response_margin: 3.0             # [s] response timeout = max_move_time / max_rotation_time + this
-    power_mode: 150                  # default PWM duty x/255 of a command: 100 ultraSlow .. 150 slow .. 255 overdrive
+    power_mode: 220                  # default PWM duty x/255 of a command: 100 slow 255 overdrive
     odom_frame_id: odom
     base_frame_id: base_link
     lidar_frame_id: laser
@@ -15,4 +15,4 @@ robot_bridge:
     laser_x: 0.0                     # [m] lidar position on the robot, relative to base_link
     laser_y: 0.0
     laser_z: 0.1
-    laser_yaw: 0.0                   # [rad] counter-clockwise; set it if the LD06 0 deg does not point forward
+    laser_yaw: 0.0                   # [rad] counter-clockwise

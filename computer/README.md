@@ -5,13 +5,14 @@ wykrywanie awarii robota, publikacja danych z czujników i SLAM (`slam_toolbox`)
 
 ```
 computer/                                (= pakiet ROS 2 robot_bridge)
-├── communication/                       odbiór pakietów od robota: TCPserver + parsery lidaru, VELOCITY/ANGLE, RESPONSE/STATE
+├── communication/                       odbiór pakietów od robota: TCPserver + parsery lidaru, VELOCITY/ANGLE, RESPONSE/STATE/SETTING
 ├── include/robot_bridge/robot_link.hpp  wysyłanie komend, bufor, watchdog (bez ROS-a)
 ├── src/robot_link.cpp
 ├── src/robot_bridge_node.cpp            węzeł ROS 2
 ├── config/robot_bridge.yaml             parametry mostu (także TF i położenie lidaru)
 ├── config/slam_toolbox.yaml             parametry slam_toolbox
 ├── config/robot_bridge.rviz             widok RViz2
+├── Configurator/                        strona z ustawieniami robota (FastAPI, klient ROS mostu)
 ├── launch/robot_bridge.launch.xml       most + slam_toolbox (slam:=false wyłącza SLAM)
 └── maps/                                mapy zapisane przez save_map (tworzony przy starcie / zapisie)
 ```
@@ -30,6 +31,15 @@ bajty z UART lidaru i ramki bywają ucięte.
   Przejście `PROCESSING → READY` bez RESPONSE oznacza zgubioną odpowiedź → komenda od razu nieudana.
 * Brak odpowiedzi w czasie `max_move_time` / `max_rotation_time` (limity robota z `robot/main/Config.hpp`) `+ response_margin` → `UNRESPONSIVE`.
 * Każda komenda kończy się wynikiem na `/robot_bridge/result` (także te odrzucone z bufora, z powodem `not sent: …`).
+* `cancel`, `reboot`, `enter_debug` (serwisy `std_srvs/Trigger`) i `configure` (topic `diagnostic_msgs/KeyValue`, wartość jako surowe bity `0x...`)
+  omijają bufor i idą do robota od razu. `cancel`/`reboot`/`enter_debug` czyszczą też bufor, a przerwany ruch
+  kończy się wynikiem `cancelled` (to nie jest awaria).
+* `enter_debug`: robot przechodzi w `DEBUG` i wysyła wszystkie ustawienia → `/robot_bridge/settings`
+  (wartość `"2500 (0x451c4000)"`). W `DEBUG` ruch jest odrzucany, `configure` zapisuje ustawienie w pamięci robota,
+  działa ono po restarcie. Z `DEBUG` wychodzi się tylko przez `reboot`; po restarcie most sam zamyka stare połączenie
+  i czeka na ponowne (nie liczy się jako awaria).
+* Strona z ustawieniami: [Configurator/](Configurator/) (`ros.cmd config`, http://localhost:8000) — wczytuje
+  ustawienia, sprawdza wartości, wysyła zmienione i restartuje robota, wszystko przez most.
 * Stan robota:
 
   | stan | znaczenie |
@@ -87,6 +97,8 @@ computer\scripts\ros.cmd status        # albo: result | odom | scan | map | clea
 computer\scripts\ros.cmd save_map room  # mapa do computer\maps\room.*
 computer\scripts\ros.cmd rviz           # okno RViz2
 computer\scripts\ros.cmd bridge         # start bez SLAM-u
+computer\scripts\ros.cmd config         # strona z ustawieniami robota: http://localhost:8000
+computer\scripts\ros.cmd cancel         # albo: reboot | debug | settings
 ```
 
 Obraz Dockera zawiera `slam_toolbox`, `nav2_map_server` i `rviz2`; po zmianie Dockerfile skrypt sam buduje nowy obraz.
@@ -100,5 +112,6 @@ chmod +x computer/scripts/ros.sh
 ./computer/scripts/ros.sh move 0.2       # w drugim terminalu
 ```
 
-Przed startem skrypt sprawdza `robot/main/main.cpp` i ostrzega, gdy robot się nie połączy, czyli gdy
-`wifiEnabled = false` albo komputer nie ma adresu IP, pod który łączy się robot.
+Przed startem skrypt sprawdza `robot/.env` (`SERVER_IP`, `SERVER_PORT`) i `robot/main/main.cpp` i ostrzega,
+gdy robot się nie połączy, czyli gdy `wifiEnabled = false` albo komputer nie ma adresu IP, pod który łączy się robot.
+`ros.sh config` na Linuksie potrzebuje `sudo apt install python3-fastapi python3-uvicorn`.
