@@ -8,6 +8,8 @@ otherwise short episodes (fast successes / early collisions) would be over-repre
     ~/Omniverse/isaacsim-6.2/python.sh scripts/benny_eval.py --checkpoint latest --episodes 1000 --num_envs 1000
     # same policy, commands executed by the PhysX closed-loop wheel controller instead of the kinematic model
     ~/Omniverse/isaacsim-6.2/python.sh scripts/benny_eval.py --checkpoint latest --motion_model physics --num_envs 500 --episodes 500
+    # stress test: doubled motion errors, staler maps
+    ~/Omniverse/isaacsim-6.2/python.sh scripts/benny_eval.py --checkpoint latest --set move_scale_std=0.1 map_update_prob=0.5
     # GUI (few envs, slowed down)
     ~/Omniverse/isaacsim-6.2/python.sh scripts/benny_eval.py --viz kit --num_envs 4 --episodes 100000 --step_sleep 0.4
 
@@ -54,6 +56,17 @@ KEYS = ("success", "collision", "out_of_bounds", "fell", "time_out")
 MODES = ("empty", "partial", "full")
 
 
+def _make_onnx_self_contained(path: str) -> None:
+    """The torch exporter may store the weights in ``policy.onnx.data``; fold them into the single .onnx file."""
+    import onnx
+
+    model = onnx.load(path)  # also loads external data
+    onnx.save_model(model, path, save_as_external_data=False)
+    data = path + ".data"
+    if os.path.exists(data):
+        os.remove(data)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Evaluate a Benny navigation policy.")
     parser.add_argument("--task", default=benny_nav.TASK_ID)
@@ -64,6 +77,8 @@ def main() -> int:
     parser.add_argument("--motion_model", choices=["kinematic", "physics"], default=None)
     parser.add_argument("--reveal", choices=["mixed", "empty", "full"], default="mixed", help="Start-map mode.")
     parser.add_argument("--seed", type=int, default=None)
+    parser.add_argument("--set", nargs="*", default=[], metavar="KEY=VALUE",
+                        help="Override env cfg fields, e.g. --set map_update_prob=0.5 move_scale_std=0.1 (stress tests).")
     parser.add_argument("--step_sleep", type=float, default=0.0, help="Sleep per decision [s] (GUI viewing).")
     parser.add_argument("--json", default=None, help="Write the results to this JSON file.")
     parser.add_argument("--deploy_copy", action="store_true", help="Copy policy.onnx into benny_nav/deploy/models/.")
@@ -91,6 +106,11 @@ def main() -> int:
             env_cfg.reveal_probs = (1.0, 0.0, 0.0)
         elif args_cli.reveal == "full":
             env_cfg.reveal_probs = (0.0, 0.0, 1.0)
+        for item in args_cli.set:
+            key, val = item.split("=", 1)
+            old = getattr(env_cfg, key)  # raises for unknown keys
+            setattr(env_cfg, key, type(old)(val))
+            print(f"[eval] override {key}: {old} -> {getattr(env_cfg, key)}")
         env_cfg.seed = args_cli.seed if args_cli.seed is not None else agent_cfg.seed
 
         log_root_path = os.path.abspath(os.path.join("logs", "rsl_rl", agent_cfg.experiment_name))
@@ -109,6 +129,7 @@ def main() -> int:
         export_dir = os.path.join(os.path.dirname(resume_path), "exported")
         runner.export_policy_to_jit(path=export_dir, filename="policy.pt")
         runner.export_policy_to_onnx(path=export_dir, filename="policy.onnx")
+        _make_onnx_self_contained(os.path.join(export_dir, "policy.onnx"))
         print(f"[eval] exported policy.pt and policy.onnx to {export_dir}")
         if args_cli.deploy_copy:
             dst = REPO_ROOT / "benny_nav" / "deploy" / "models" / "policy.onnx"
