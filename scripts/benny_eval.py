@@ -48,7 +48,7 @@ from isaaclab_tasks.utils import resolve_task_config, setup_preset_cli  # noqa: 
 def _attach_rtx_lidar(u) -> None:
     """Attach the RTX LiDAR (Example_Rotary_2D, as in the package USD) to env_0's robot and draw its point cloud.
 
-    Visualisation only: the policy observes the PhysX RayCaster scan (same 36-beam geometry). Needs ``--viz kit``.
+    Visualisation only: the policy observes the PhysX RayCaster scan (72-beam CW @ 5 deg, LD06 contract). Needs ``--viz kit``.
     """
     import numpy as np  # noqa: F401
     import isaacsim.core.experimental.utils.app as app_utils
@@ -112,6 +112,10 @@ def main() -> int:
         runner = create_rsl_rl_runner(env, agent_cfg)
         runner.load(resume_path)
         policy = runner.get_inference_policy(device=u.device)
+        export_model_dir = os.path.join(os.path.dirname(resume_path), "exported")
+        runner.export_policy_to_jit(path=export_model_dir, filename="policy.pt")
+        runner.export_policy_to_onnx(path=export_model_dir, filename="policy.onnx")
+        print(f"[eval] exported policy.pt and policy.onnx to {export_model_dir}")
 
         # Count outcomes right before the env resets the finished episodes.
         stats = {"success": 0, "collision": 0, "out_of_bounds": 0, "fell": 0, "time_out": 0, "episodes": 0}

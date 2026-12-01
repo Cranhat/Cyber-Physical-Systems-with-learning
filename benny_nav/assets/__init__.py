@@ -45,7 +45,7 @@ BENNY_CFG = ArticulationCfg(
         # much for a 1.9 kg robot with 3.2 cm wheels -> would pop wheelies).
         "wheels": ImplicitActuatorCfg(
             joint_names_expr=["left_wheel_joint", "right_wheel_joint"],
-            # Tuned in sim: realised ~0.18-0.19 m/s for the 0.20 m/s command and ~1.45 rad/s for 1.5 rad/s
+            # Tuned in sim: realised ~0.16-0.17 m/s for the 0.18 m/s command and ~1.2 rad/s for 1.2 rad/s
             # (with turn_gain 1.3). The armature stabilises the very light wheels (no chatter).
             joint_effort_limit=0.3,
             armature=5e-5,

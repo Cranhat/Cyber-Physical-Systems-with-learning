@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: MIT
 """Scripted checks of the Benny Isaac Lab environment (kinematics, LiDAR geometry, resets).
 
-    ~/Omniverse/isaacsim-6.2/python.sh scripts/benny_env_check.py --headless --num_envs 4 --check kinematics
-    ~/Omniverse/isaacsim-6.2/python.sh scripts/benny_env_check.py --headless --num_envs 8 --check lidar
-    ~/Omniverse/isaacsim-6.2/python.sh scripts/benny_env_check.py --headless --num_envs 64 --check random
+    ~/Omniverse/isaacsim-6.2/python.sh scripts/benny_env_check.py --num_envs 4 --check kinematics
+    ~/Omniverse/isaacsim-6.2/python.sh scripts/benny_env_check.py --num_envs 8 --check lidar
+    ~/Omniverse/isaacsim-6.2/python.sh scripts/benny_env_check.py --num_envs 64 --check random
 """
 
 import argparse
@@ -24,7 +24,7 @@ import gymnasium as gym  # noqa: E402
 import torch  # noqa: E402
 
 import benny_nav  # noqa: E402
-from benny_nav.benny_nav_env_cfg import ARENA_SIZE_X, ARENA_SIZE_Y  # noqa: E402
+from benny_nav.benny_nav_env_cfg import ARENA_SIZE_X, ARENA_SIZE_Y, NUM_BEAMS  # noqa: E402
 
 from isaaclab.app import add_launcher_args, launch_simulation  # noqa: E402
 
@@ -36,7 +36,8 @@ parser.add_argument("--check", choices=["kinematics", "lidar", "random", "tip"],
 parser.add_argument("--level", type=int, default=0, help="curriculum level (obstacles / goal distance)")
 parser.add_argument("--steps", type=int, default=200)
 add_launcher_args(parser)
-args_cli, hydra_args = setup_preset_cli(parser, sys.argv[1:])
+argv = [a for a in sys.argv[1:] if a != "--headless"]
+args_cli, hydra_args = setup_preset_cli(parser, argv)
 sys.argv = [sys.argv[0]] + hydra_args
 
 env_cfg, _ = resolve_task_config(benny_nav.TASK_ID, "")
@@ -90,41 +91,75 @@ with launch_simulation(env_cfg, args_cli), contextlib.ExitStack() as cleanup:
             )
 
     elif args_cli.check == "lidar":
-        obs_reset = obs["policy"][:, :36].clone()
+        assert obs["policy"].shape == (u.num_envs, 81), f"Expected obs shape ({u.num_envs}, 81), got {obs['policy'].shape}"
+        obs_reset = obs["policy"][:, :NUM_BEAMS].clone()
         obs, *_ = env.step(act(env, 3))
-        stale_err = (obs["policy"][:, :36] - obs_reset).abs().max().item()
+        stale_err = (obs["policy"][:, :NUM_BEAMS] - obs_reset).abs().max().item()
         print(f"[check] max |scan after reset - scan after 1 STOP step| = {stale_err:.4f} (normalised; ~0 if fresh)")
         for step in range(4):
             obs, *_ = env.step(act(env, 3))
-        ranges = obs["policy"][:, :36] * env_cfg.lidar_d_max
+        lidar_norm = obs["policy"][:, :NUM_BEAMS]
+        assert (lidar_norm >= 0.0).all() and (lidar_norm <= 1.0).all(), "lidar_norm out of [0, 1] bounds"
+        ranges = lidar_norm * env_cfg.lidar_d_max
         torch.set_printoptions(precision=2, linewidth=200)
+        res_deg = 360.0 / NUM_BEAMS
         for i in range(min(4, u.num_envs)):
             xy, yaw, _ = pose(env)
             rel_goal = u._goal_xy_w[i].cpu() - (u.scene.env_origins[i, :2].cpu() + xy[i])
             print(f"[check] env {i}: pos={xy[i].tolist()} yaw={yaw[i]:.2f} goal_rel={rel_goal.tolist()}")
-            print("[check]   ranges (beam 0 = forward, ccw, 10 deg):")
+            print(f"[check]   ranges (beam 0 = forward, cw, {res_deg:.1f} deg, d_max={env_cfg.lidar_d_max} m):")
             print(ranges[i].cpu())
         print("[check] min/mean range over envs:", ranges.min().item(), ranges.mean().item())
         # Analytic comparison for envs with walls and no obstacles: find the beam convention that fits.
+        # In world right-handed XY (x=forward, y=left at yaw=0), sign=-1 corresponds to clockwise (CW) from forward.
         xy, yaw, _ = pose(env)
         hx, hy = ARENA_SIZE_X / 2, ARENA_SIZE_Y / 2
-        k = torch.arange(36, device=ranges.device).float() * math.radians(10.0)
-        for off_deg in range(-180, 180, 10):
+        d_max = env_cfg.lidar_d_max
+        d_min = env_cfg.lidar_d_min
+        k = torch.arange(NUM_BEAMS, device=ranges.device).float() * math.radians(res_deg)
+        cw_zero_err = None
+        for off_deg in range(-180, 180, int(res_deg)):
             for sgn in (1.0, -1.0):
                 errs = []
                 for i in range(u.num_envs):
-                    if (ranges[i] > 1.99).all():
+                    if (ranges[i] > d_max - 0.05).all():
                         continue  # no walls in this env
                     ang = yaw[i] + math.radians(off_deg) + sgn * k
                     dx, dy = torch.cos(ang), torch.sin(ang)
                     tx = torch.where(dx > 0, (hx - xy[i, 0]) / dx, (-hx - xy[i, 0]) / dx)
                     ty = torch.where(dy > 0, (hy - xy[i, 1]) / dy, (-hy - xy[i, 1]) / dy)
-                    exp = torch.minimum(tx.abs().clamp(max=2.0), ty.abs().clamp(max=2.0)).clamp(max=2.0)
+                    exp = torch.minimum(tx.abs().clamp(max=d_max), ty.abs().clamp(max=d_max)).clamp(min=d_min, max=d_max)
                     errs.append((exp - ranges[i]).abs().mean().item())
                 if errs:
                     mean_err = sum(errs) / len(errs)
+                    if off_deg == 0 and sgn == -1.0:
+                        cw_zero_err = mean_err
                     if mean_err < 0.1:
-                        print(f"[check] beam model fit: offset {off_deg} deg, sign {sgn:+.0f}: mean abs err {mean_err:.3f} m")
+                        dir_label = "CW" if sgn < 0 else "CCW"
+                        print(f"[check] beam model fit: offset {off_deg} deg, sign {sgn:+.0f} ({dir_label}): mean abs err {mean_err:.3f} m")
+        if cw_zero_err is not None:
+            assert cw_zero_err < 0.05, f"Expected CW offset 0 deg fit err < 0.05 m, got {cw_zero_err:.3f} m"
+
+        # Host-vs-sim equivalence test: generate synthetic 450-point LD06 scan (CW degrees) for a walled env and bin to 72 CW sectors.
+        m = 450
+        angles_cw_deg = torch.linspace(0.0, 360.0 * (1.0 - 1.0 / m), m, device=ranges.device)
+        walled_indices = [i for i in range(u.num_envs) if not (ranges[i] > d_max - 0.05).all()]
+        test_i = walled_indices[0] if walled_indices else 0
+        ang_w = yaw[test_i] - angles_cw_deg * (math.pi / 180.0)
+        dx_m, dy_m = torch.cos(ang_w), torch.sin(ang_w)
+        tx_m = torch.where(dx_m > 0, (hx - xy[test_i, 0]) / dx_m, (-hx - xy[test_i, 0]) / dx_m)
+        ty_m = torch.where(dy_m > 0, (hy - xy[test_i, 1]) / dy_m, (-hy - xy[test_i, 1]) / dy_m)
+        pts_dist = torch.minimum(tx_m.abs().clamp(max=d_max), ty_m.abs().clamp(max=d_max))
+        if not walled_indices:
+            pts_dist = torch.full_like(pts_dist, d_max + 1.0)
+        bins = torch.full((NUM_BEAMS,), d_max, device=ranges.device)
+        valid_pts = pts_dist >= d_min
+        idx = (torch.remainder(angles_cw_deg[valid_pts] + 0.5 * res_deg, 360.0) // res_deg).long() % NUM_BEAMS
+        bins.scatter_reduce_(0, idx, pts_dist[valid_pts].clamp(max=d_max), reduce="amin", include_self=True)
+        host_norm = (bins.clamp(min=d_min, max=d_max) / d_max).clamp(0.0, 1.0)
+        sim_host_diff = (host_norm - lidar_norm[test_i]).abs().mean().item()
+        print(f"[check] host 450-pt CW binning vs sim 72-beam (env {test_i}) mean abs diff (normalised): {sim_host_diff:.4f}")
+        assert sim_host_diff < 0.01, f"Host-vs-sim binning mismatch: {sim_host_diff:.4f}"
 
     elif args_cli.check == "tip":
         # Random actions in open space (goal far away, robots re-centred): which action transitions tip the robot?

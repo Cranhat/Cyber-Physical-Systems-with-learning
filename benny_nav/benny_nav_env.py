@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: MIT
 """Benny A->B navigation with obstacle avoidance (Isaac Lab 3.0 direct RL environment).
 
-* Observation (policy): 36 normalised LiDAR ranges (360 deg, fixed order, robot frame, counter-clockwise from the
-  forward axis) + goal in the robot frame (dist, sin psi, cos psi) + previous action (one-hot) + body velocities.
+* Observation (policy): 72 normalised LiDAR ranges (360 deg, 5 deg spacing, fixed order, robot frame, clockwise from
+  the forward axis, clamped to [d_min, d_max] = [0.05, 8.0] m and divided by d_max) + goal in the robot frame
+  (dist / goal_dist_scale, sin psi, cos psi) + previous action (one-hot) + normalised body velocities (v_fwd, omega).
 * Action: ONE integer per env (stored as a float in a 1-D Box): 0 DRIVE, 1 TURN_L, 2 TURN_R, 3 STOP.
   The decoder zeroes the unused component, so v and omega are never non-zero together.
 * Reward: progress + success bonus - collision - time - soft clearance penalty.
@@ -133,14 +134,19 @@ class BennyNavEnv(DirectRLEnv):
         }
 
     def _lidar_ranges(self) -> torch.Tensor:
-        """Ranges [m] of the 360 deg scan, shape (N, NUM_BEAMS), clamped to d_max (misses -> d_max)."""
+        """Ranges [m] of the 360 deg scan, shape (N, NUM_BEAMS), clamped to [d_min, d_max] (misses -> d_max).
+
+        Order: beam 0 = forward (0 deg), then clockwise (+5 deg CW per index), matching LD06 convention.
+        """
         hits = self._lidar.data.ray_hits_w.torch
         origin = self._lidar.data.pos_w.torch
         dist = torch.linalg.norm(hits - origin.unsqueeze(1), dim=-1)
         dist = torch.nan_to_num(dist, nan=self.cfg.lidar_d_max, posinf=self.cfg.lidar_d_max)
-        dist = dist.clamp(max=self.cfg.lidar_d_max)
-        # Raw pattern starts at -180 deg (backwards); roll so beam 0 = forward, then counter-clockwise (+10 deg each).
-        return torch.roll(dist, shifts=-(NUM_BEAMS // 2), dims=1)
+        dist = dist.clamp(min=self.cfg.lidar_d_min, max=self.cfg.lidar_d_max)
+        # Raw LidarPatternCfg starts at -180 deg (backwards) and steps counter-clockwise (+5 deg each).
+        # Roll so index 0 is 0 deg (forward), then reverse indices 1..N-1 so index increases clockwise (CW).
+        ccw = torch.roll(dist, shifts=-(NUM_BEAMS // 2), dims=1)
+        return torch.roll(ccw.flip(dims=[1]), shifts=1, dims=1)
 
     # ------------------------------------------------------------------ observations
 
@@ -153,17 +159,41 @@ class BennyNavEnv(DirectRLEnv):
         ranges = self._lidar_ranges()
         noise_std = self.cfg.lidar_noise_levels[min(self._level, len(self.cfg.lidar_noise_levels) - 1)]
         if noise_std > 0.0:
-            ranges = (ranges + noise_std * torch.randn_like(ranges)).clamp(0.0, self.cfg.lidar_d_max)
+            # Only noise valid hits (range < d_max); missed/open-sector beams stay exactly at d_max (1.0 normalised)
+            # to match the host binning recipe where empty sectors are filled with exact d_max.
+            hit_mask = ranges < (self.cfg.lidar_d_max - 1e-4)
+            noisy = (ranges + noise_std * torch.randn_like(ranges)).clamp(self.cfg.lidar_d_min, self.cfg.lidar_d_max)
+            ranges = torch.where(hit_mask, noisy, ranges)
+        ranges = ranges.clamp(self.cfg.lidar_d_min, self.cfg.lidar_d_max)
+        lidar_obs = (ranges / self.cfg.lidar_d_max).clamp(0.0, 1.0)
 
-        rel = self._goal_xy_w - s["pos"][:, :2]
+        pos_xy = s["pos"][:, :2]
+        heading = s["heading"]
+        g_pos_noise = self.cfg.goal_pos_noise_levels[min(self._level, len(self.cfg.goal_pos_noise_levels) - 1)]
+        g_yaw_noise = self.cfg.goal_yaw_noise_levels[min(self._level, len(self.cfg.goal_yaw_noise_levels) - 1)]
+        if g_pos_noise > 0.0:
+            pos_xy = pos_xy + g_pos_noise * torch.randn_like(pos_xy)
+        if g_yaw_noise > 0.0:
+            heading = heading + g_yaw_noise * torch.randn_like(heading)
+
+        rel = self._goal_xy_w - pos_xy
         dist = torch.linalg.norm(rel, dim=-1)
-        bearing = wrap_to_pi(torch.atan2(rel[:, 1], rel[:, 0]) - s["heading"])
+        bearing = wrap_to_pi(torch.atan2(rel[:, 1], rel[:, 0]) - heading)
         goal = torch.stack([dist / self.cfg.goal_dist_scale, torch.sin(bearing), torch.cos(bearing)], dim=-1)
 
         prev = torch.nn.functional.one_hot(self._action, self.cfg.num_primitives).float()
-        twist = torch.stack([s["v_fwd"] / self.cfg.v_const, s["w_z"] / self.cfg.omega_const], dim=-1)
 
-        obs = torch.cat([ranges / self.cfg.lidar_d_max, goal, prev, twist], dim=-1)
+        v_fwd = s["v_fwd"]
+        w_z = s["w_z"]
+        v_noise = self.cfg.twist_v_noise_levels[min(self._level, len(self.cfg.twist_v_noise_levels) - 1)]
+        w_noise = self.cfg.twist_w_noise_levels[min(self._level, len(self.cfg.twist_w_noise_levels) - 1)]
+        if v_noise > 0.0:
+            v_fwd = v_fwd + v_noise * torch.randn_like(v_fwd)
+        if w_noise > 0.0:
+            w_z = w_z + w_noise * torch.randn_like(w_z)
+        twist = torch.stack([v_fwd / self.cfg.v_const, w_z / self.cfg.omega_const], dim=-1)
+
+        obs = torch.cat([lidar_obs, goal, prev, twist], dim=-1)
         return {"policy": obs}
 
     # ------------------------------------------------------------------ rewards / dones

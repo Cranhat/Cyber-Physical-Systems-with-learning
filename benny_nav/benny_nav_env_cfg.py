@@ -28,13 +28,12 @@ from .assets import BENNY_CFG
 ARENA_SIZE_X = 2.0  # [m]
 ARENA_SIZE_Y = 1.0  # [m]
 WALL_THICKNESS = 0.02  # [m]
-WALL_HEIGHT = 0.2  # [m]  (LiDAR beam is ~0.11 m above the ground -> walls/boxes must be taller)
+WALL_HEIGHT = 0.2  # [m]  
 
-# Fixed footprints (x, y) of the movable obstacle boxes. Pose (position, yaw) is randomised every episode.
 OBSTACLE_SIZES: tuple[tuple[float, float], ...] = ((0.12, 0.12), (0.18, 0.10), (0.10, 0.22), (0.15, 0.15))
 OBSTACLE_HEIGHT = 0.2  # [m]
 
-NUM_BEAMS = 36  # 360 deg / 10 deg
+NUM_BEAMS = 72  # 360 deg / 5 deg (CW from forward, LD06 contract)
 PARK_Z = -5.0  # inactive obstacles / walls are teleported here (below the ground, invisible to the LiDAR)
 
 
@@ -105,9 +104,9 @@ class BennyNavSceneCfg(InteractiveSceneCfg):
             channels=1,
             vertical_fov_range=(0.0, 0.0),
             horizontal_fov_range=(-180.0, 180.0),
-            horizontal_res=10.0,
+            horizontal_res=5.0,
         ),
-        max_distance=2.0,
+        max_distance=8.0,
         update_period=0.0,
         debug_vis=False,
         mesh_prim_paths=[
@@ -145,15 +144,16 @@ class BennyNavEnvCfg(DirectRLEnvCfg):
 
     # --- discrete primitives (DRIVE / TURN_L / TURN_R / STOP) ---
     num_primitives: int = 4
-    v_const: float = 0.20  # [m/s]
-    omega_const: float = 1.5  # [rad/s]
+    v_const: float = 0.18  # [m/s]
+    omega_const: float = 1.2  # [rad/s]
     turn_gain: float = 1.3  # wheel-speed multiplier for TURN primitives so the realised yaw rate is ~omega_const
     wheel_accel_limit: float = 60.0  # [rad/s^2] wheel command ramp
     right_wheel_sign: float = -1.0  # right_wheel_joint axis is mirrored: positive joint velocity = backwards
     left_wheel_sign: float = 1.0
 
-    # --- sensing ---
-    lidar_d_max: float = 2.0  # [m]  (must match scene.lidar.max_distance)
+    # --- sensing (LD06 contract: N=72 @ 5 deg CW, d_min=0.05 m, d_max=8.0 m) ---
+    lidar_d_min: float = 0.05  # [m] LD06 min range / invalid & self-hit clamp
+    lidar_d_max: float = 8.0  # [m]  (must match scene.lidar.max_distance)
     goal_dist_scale: float = 2.5  # [m]  goal distance normaliser
 
     # --- arena sampling ---
@@ -180,7 +180,11 @@ class BennyNavEnvCfg(DirectRLEnvCfg):
     curriculum_levels: tuple[tuple[int, float], ...] = ((0, 0.8), (2, 1.2), (3, 1.6), (4, 2.2))
     curriculum_promote_success: float = 0.8
     curriculum_window_episodes: int = 1024
-    lidar_noise_levels: tuple[float, ...] = (0.0, 0.0, 0.0, 0.01)  # [m] LiDAR range noise std per level
+    lidar_noise_levels: tuple[float, ...] = (0.0, 0.015, 0.03, 0.03)  # [m] LiDAR range noise std per level (~0.03 m mid+)
+    twist_v_noise_levels: tuple[float, ...] = (0.0, 0.005, 0.01, 0.01)  # [m/s] wheel-odometry/EKF-like v_fwd noise std
+    twist_w_noise_levels: tuple[float, ...] = (0.0, 0.02, 0.05, 0.05)  # [rad/s] IMU/EKF-like yaw-rate noise std
+    goal_pos_noise_levels: tuple[float, ...] = (0.0, 0.01, 0.02, 0.02)  # [m] EKF/odometry position jitter std
+    goal_yaw_noise_levels: tuple[float, ...] = (0.0, 0.015, 0.03, 0.03)  # [rad] EKF/odometry heading jitter std (~1.7 deg)
 
     def play_mode(self):
         """Evaluation: hardest curriculum level, no curriculum progression, few environments."""
