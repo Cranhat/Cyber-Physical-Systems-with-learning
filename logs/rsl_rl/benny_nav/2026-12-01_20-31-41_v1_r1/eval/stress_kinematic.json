@@ -1,0 +1,46 @@
+{
+  "checkpoint": "/home/oleh-pc-ubuntu/PWR/7_sem/CPSwL/logs/rsl_rl/benny_nav/2026-12-01_20-31-41_v1_r1/model_1499.pt",
+  "level": 3,
+  "motion_model": "kinematic",
+  "reveal": "mixed",
+  "all": {
+    "success": 993,
+    "collision": 3,
+    "out_of_bounds": 4,
+    "fell": 0,
+    "time_out": 0,
+    "episodes": 1000
+  },
+  "by_start_map": {
+    "empty": {
+      "success": 385,
+      "collision": 0,
+      "out_of_bounds": 1,
+      "fell": 0,
+      "time_out": 0,
+      "episodes": 386
+    },
+    "partial": {
+      "success": 313,
+      "collision": 2,
+      "out_of_bounds": 3,
+      "fell": 0,
+      "time_out": 0,
+      "episodes": 318
+    },
+    "full": {
+      "success": 295,
+      "collision": 1,
+      "out_of_bounds": 0,
+      "fell": 0,
+      "time_out": 0,
+      "episodes": 296
+    }
+  },
+  "mean_decisions_to_goal": {
+    "empty": 10.885714285714286,
+    "partial": 11.169329073482428,
+    "full": 11.176271186440678
+  },
+  "mean_decisions_to_goal_all": 11.061430010070493
+}

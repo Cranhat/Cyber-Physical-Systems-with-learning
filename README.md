@@ -5,19 +5,24 @@ A team project for university aimed at developing a modular SLAM (Simultaneous L
 
 ---
 
-## Benny A->B navigation with obstacle avoidance (Isaac Sim 6.2 + Isaac Lab 3.0, LD06 sim-to-real contract)
+## Benny A->B navigation with obstacle avoidance (Isaac Sim 6.2 + Isaac Lab 3.0, map-based macro actions)
 
-RL (`rsl_rl` PPO, custom categorical policy) for the **Benny** differential-drive robot: drive from A to B in a
-`2.0 x 1.0 m` arena (optional walls) with random obstacle boxes, using an **LD06-aligned 72-beam 360° 2D LiDAR**
-(`5°` spacing, **clockwise (CW)** from forward `0°`, `d_min = 0.05 m`, `d_max = 8.0 m`, range noise `σ = 0.03 m`
-from mid curriculum) plus relative goal `(dist / 2.5, sin ψ, cos ψ)`, previous action one-hot (`4`), and noisy body
-twist `(v_fwd / 0.18, ω / 1.2)` (`total obs dim = 81`).
+RL (`rsl_rl` PPO, custom categorical policy) for the **Benny** differential-drive robot: drive from A to B inside a
+virtual `2.0 x 1.0 m` arena (boundary only in the map, no physical walls) with 0-4 random boxes. The policy works
+exactly like the real ROS 2 stack:
 
-Actions are 4 mutually exclusive discrete primitives (`0 DRIVE`, `1 TURN_L`, `2 TURN_R`, `3 STOP`) at `dt = 0.1 s`
-(10 Hz, aligned with LD06 scan rate); `v` and `ω` are never non-zero together.
+* **Decisions on completed commands**: `0 MOVE` 0.15 m forward, `1 ROTATE_L` +20 deg, `2 ROTATE_R` -20 deg. The robot
+  executes one command, stops, and only then is the next decision made (no reverse, no STOP; "done" within 0.15 m).
+* **Input built only from what the ROS node has**: 72-ray *virtual LiDAR* ray-marched on the SLAM occupancy grid
+  (`/map`, arena outside masked as occupied, unknown = free, CCW from forward, `d_max 2.5 m`) + goal
+  `(dist / 2.5, sin, cos)` + heading `(sin, cos)` in the map frame + velocity + previous action (82 floats).
+* **Simulated SLAM** per env on the GPU: progressive map reveal from simulated scans, empty / partial / full start map,
+  pose offsets, localisation drift, missed/phantom returns, stale maps. **Motion error model**: +-10 % distance,
+  +-15 % / +-2 deg rotation, lateral drift, per-episode systematic biases.
 
-- **Package**: `benny_nav/` (task `Isaac-Benny-Nav-v0`)
-- **Observation & Host Binning Contract**: `benny_nav/OBS_CONTRACT.md`
+- **Package**: `benny_nav/` (task `Isaac-Benny-Nav-v1`), contract constants in `benny_nav/deploy/contract.py`
+- **Contract**: `benny_nav/OBS_CONTRACT.md`
+- **Deployment module (numpy + onnxruntime, no ROS/Isaac)**: `benny_nav/deploy/` - guide in Polish: `benny_nav/deploy/DEPLOY.md`
 - **Scripts**: `scripts/benny_train.py`, `scripts/benny_play.py`, `scripts/benny_eval.py`, `scripts/benny_env_check.py`
 
 ### Run (fish, repo root)
@@ -34,42 +39,53 @@ cd ~/PWR/7_sem/CPSwL
 Isaac Lab 3.0 has no `--headless` flag: runs are headless by default, the GUI is enabled with `--viz kit`.
 
 ```fish
-# sanity checks of the environment (kinematics | lidar | random | tip)
-~/Omniverse/isaacsim-6.2/python.sh scripts/benny_env_check.py --num_envs 8 --check kinematics
-~/Omniverse/isaacsim-6.2/python.sh scripts/benny_env_check.py --num_envs 8 --check lidar
+# environment checks: macro-action accuracy in PhysX | SLAM map PNG | virtual LiDAR vs truth | random policy
+~/Omniverse/isaacsim-6.2/python.sh scripts/benny_env_check.py --check motion --num_envs 64
+~/Omniverse/isaacsim-6.2/python.sh scripts/benny_env_check.py --check map --num_envs 16     # -> logs/benny_env_check/maps.png
+~/Omniverse/isaacsim-6.2/python.sh scripts/benny_env_check.py --check lidar --num_envs 256
+~/Omniverse/isaacsim-6.2/python.sh scripts/benny_env_check.py --check random --num_envs 2048 --steps 300
 
-# training from scratch (headless, 512 envs fits comfortably within 12 GB VRAM)
-~/Omniverse/isaacsim-6.2/python.sh scripts/benny_train.py --num_envs 512 --max_iterations 500
+# sim <-> deploy observation equivalence (torch vs numpy)
+~/Omniverse/isaacsim-6.2/python.sh benny_nav/deploy/tests/test_obs_equivalence.py
 
-# success statistics of the latest checkpoint at the hardest level (headless, >=200 episodes)
-~/Omniverse/isaacsim-6.2/python.sh scripts/benny_eval.py --checkpoint latest --episodes 500 --level 3
+# training (kinematic macro-action model, 2048 envs, ~1.6 s / iteration)
+~/Omniverse/isaacsim-6.2/python.sh scripts/benny_train.py --num_envs 2048 --max_iterations 1500
 
-# GUI demo (a few envs, real time, RTX LiDAR point cloud drawn from env_0)
-~/Omniverse/isaacsim-6.2/python.sh scripts/benny_eval.py --viz kit --num_envs 4 --episodes 100000 --real-time --rtx_lidar
+# evaluation at the hardest level (first episode of every env -> unbiased), exports policy.pt / policy.onnx
+~/Omniverse/isaacsim-6.2/python.sh scripts/benny_eval.py --checkpoint latest --num_envs 1000 --episodes 1000
+~/Omniverse/isaacsim-6.2/python.sh scripts/benny_eval.py --checkpoint latest --motion_model physics --num_envs 500 --episodes 500
 
-# or the standard Isaac Lab play loop (exports policy.pt / policy.onnx next to the checkpoint)
-~/Omniverse/isaacsim-6.2/python.sh scripts/benny_play.py --viz kit --num_envs 4 --checkpoint latest
+# GUI demo (blue lines = virtual arena boundary)
+~/Omniverse/isaacsim-6.2/python.sh scripts/benny_eval.py --viz kit --num_envs 4 --episodes 100000 --step_sleep 0.4
 ```
 
 Logs and checkpoints go to `logs/rsl_rl/benny_nav/<timestamp>/` (TensorBoard: `tensorboard --logdir logs/rsl_rl`).
 
-### Observation Contract & Tuned Defaults
+### Design
 
-See `benny_nav/OBS_CONTRACT.md` and `benny_nav/benny_nav_env_cfg.py`:
-- **Observation (`81` floats)**: `72` normalised LiDAR ranges (`360°`, `5°` step, `beam 0` = straight ahead, **clockwise (CW)** matching LD06, clamped to `[0.05, 8.0] m` and divided by `8.0 m`) + `3` goal features `(dist / 2.5, sin ψ, cos ψ)` + `4` one-hot previous action + `2` normalised body twist `(v_fwd / 0.18, ω / 1.2)`.
-- **Control (`dt = 0.1 s` / 10 Hz)**: `v_const = 0.18 m/s`, `omega_const = 1.2 rad/s` (`turn_gain = 1.3`), wheel acceleration ramp `60 rad/s²`.
-- **Task & Curriculum**: `goal_success_radius = 0.10 m`, `goal_min_dist = 0.25 m`, `collision_dist = 0.11 m` (14×14 cm chassis), curriculum levels `((0, 0.8), (2, 1.2), (3, 1.6), (4, 2.2))` promoting at `80%` success over `1024` episodes, `walls_probability = 0.7`, LiDAR noise `(0.0, 0.015, 0.03, 0.03) m`, twist noise `σ_v = (0.0, 0.005, 0.01, 0.01) m/s` and `σ_ω = (0.0, 0.02, 0.05, 0.05) rad/s`.
-- **PPO**: `lr = 3e-4` (adaptive), `entropy_coef = 0.01`, `64` steps per env, MLP `[256, 128, 64]`.
+* `motion_model = "kinematic"` (training): one RL step = one command; new pose = command + error model, swept-path
+  collision check; ~40k decisions/s with 2048 envs. `motion_model = "physics"` (validation): 1.4 s of PhysX per
+  decision with a closed-loop wheel controller (distance along the initial heading / yaw change, braking profiles,
+  60 rad/s^2 wheel ramp); `WHEEL_TRACK = 0.164 m`, `WHEEL_RADIUS = 0.016 m`.
+* Reward: `5 x progress + 10 x success - 10 x failure - 0.05 per decision - 0.5 x soft clearance penalty`; failure =
+  footprint (radius 0.10 m) touches a box or leaves the arena; episode limit 150 decisions; curriculum
+  `(max boxes, max goal distance)`: `(0, 0.8) -> (2, 1.2) -> (3, 1.6) -> (4, 2.2)`.
+* PPO: MLP `[256, 128, 64]`, 32 decisions per env per update, `lr 3e-4` adaptive, entropy `0.01`, `gamma 0.99`.
 
-### Trained Checkpoint & Evaluation Results (Level 3 — Hardest Curriculum)
+### Trained checkpoint & evaluation
 
-- **Checkpoint**: `logs/rsl_rl/benny_nav/2026-11-03_12-54-17/model_499.pt` (500 iterations, 512 envs)
-- **Exported JIT / ONNX**: `logs/rsl_rl/benny_nav/2026-11-03_12-54-17/exported/policy.pt`, `policy.onnx`
-- **Hardest level (Level 3: up to 4 obstacles, goal up to 2.2 m, LiDAR noise σ=0.03 m, twist & goal EKF noise) over 500 episodes**:
-  - **Success**: `458 / 500` (**91.6%**)
-  - **Collision**: `17 / 500` (`3.4%`)
-  - **Out of bounds**: `23 / 500` (`4.6%`)
-  - **Fell**: `0 / 500` (`0.0%`)
-  - **Time-out**: `2 / 500` (`0.4%`)
-  - **Mean time to goal**: `5.6 s`
+- **Run**: `logs/rsl_rl/benny_nav/2026-12-01_20-31-41_v1_r1/` (2048 envs, 1500 iterations, ~40 min on 12 GB GPU);
+  checkpoint `model_1499.pt`, exports `exported/policy.pt`, `exported/policy.onnx` (copied to
+  `benny_nav/deploy/models/policy.onnx`), evaluation JSONs in `eval/`.
+- **Training curve**: curriculum reached the hardest level after ~25 iterations; training success (stochastic policy)
+  0.92 @ it 25, 0.98 @ 50, 0.99 @ 100, 0.995 @ 1499; ~11 decisions per episode.
+- **Evaluation, hardest level (up to 4 boxes, goal up to 2.2 m, all noise on), deterministic policy, first episode
+  of every env**:
 
+| Setting | Episodes | Success | Collision | Out of arena | Time-out | Decisions to goal |
+|---------|---------:|--------:|----------:|-------------:|---------:|------------------:|
+| kinematic, mixed start map | 1000 | 99.8 % | 0.2 % | 0.0 % | 0.0 % | 11.1 |
+| kinematic, empty start map | 1000 | 99.6 % | 0.4 % | 0.0 % | 0.0 % | 11.1 |
+| kinematic, fully revealed start map | 1000 | 99.5 % | 0.4 % | 0.1 % | 0.0 % | 11.2 |
+| PhysX closed-loop execution, mixed | 500 | 99.8 % | 0.0 % | 0.2 % | 0.0 % | 10.9 |
+| stress: 2x motion errors, map updated 50 %, 2x pose offset | 1000 | 99.3 % | 0.3 % | 0.4 % | 0.0 % | 11.1 |
