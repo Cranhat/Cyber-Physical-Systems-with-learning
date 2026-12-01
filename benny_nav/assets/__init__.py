@@ -14,7 +14,7 @@ BENNY_USD_TRAIN = str(Path(__file__).resolve().parent / "benny_train.usda")
 
 # --- Geometry measured from the meshes / USD (see benny_joints_export.usda notes) ---
 WHEEL_RADIUS = 0.016  # [m]
-WHEEL_TRACK = 0.1552  # [m] distance between the two wheel contact-patch centres
+WHEEL_TRACK = 0.164  # [m] distance between the two wheel contact-patch centres (measured on the URDF meshes)
 LIDAR_HEIGHT_BODY_Y = 0.087  # [m] lidar height above base_link origin (body +y == world up)
 
 # Body (Fusion Y-up) -> world: Rx(+90) maps body +y to world +z. An extra Rz(+90) makes the

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Play / evaluate a trained Benny navigation policy (GUI, few envs) in Isaac Lab 3.0.
+"""Play a trained Benny navigation policy (GUI, few envs) in Isaac Lab 3.0 (one RL step = one macro command).
 
 Run from the repo root in fish (no conda, clean env), e.g.::
 
@@ -20,7 +20,7 @@ import warp as wp  # noqa: E402
 
 wp.config.enable_backward = False
 
-import benny_nav  # noqa: E402,F401  (registers Isaac-Benny-Nav-v0)
+import benny_nav  # noqa: E402,F401  (registers Isaac-Benny-Nav-v1)
 from isaaclab_rl.entrypoints import run_play_cli  # noqa: E402
 
 

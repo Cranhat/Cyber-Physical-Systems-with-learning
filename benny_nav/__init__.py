@@ -1,13 +1,17 @@
 # SPDX-License-Identifier: MIT
-"""Benny differential-drive robot: A->B navigation with obstacle avoidance in Isaac Lab 3.0 (simulation only)."""
+"""Benny differential-drive robot: map-based A->B navigation with macro actions in Isaac Lab 3.0.
 
-import gymnasium as gym
+``benny_nav.deploy`` is ROS/Isaac independent (numpy + onnxruntime only); importing it must not require gymnasium,
+so the Gym registration below is skipped when gymnasium is not installed.
+"""
 
-TASK_ID = "Isaac-Benny-Nav-v0"
+TASK_ID = "Isaac-Benny-Nav-v1"
 
 
 def register() -> None:
     """Register the Gym task. Safe to call more than once."""
+    import gymnasium as gym
+
     if TASK_ID in gym.registry:
         return
     gym.register(
@@ -22,4 +26,7 @@ def register() -> None:
     )
 
 
-register()
+try:
+    register()
+except ImportError:  # deployment without gymnasium
+    pass

@@ -7,7 +7,7 @@ Run from the repo root in fish (no conda, clean env), e.g.::
     conda deactivate
     set -e PYTHONPATH
     set -e LD_LIBRARY_PATH
-    ~/Omniverse/isaacsim-6.2/python.sh scripts/benny_train.py --num_envs 512 --headless
+    ~/Omniverse/isaacsim-6.2/python.sh scripts/benny_train.py --num_envs 2048 --max_iterations 1500
 
 Extra arguments are forwarded to the Isaac Lab ``rsl_rl`` training backend (``--max_iterations``, ``--seed``,
 ``--checkpoint``, ``--run_name`` ...).
@@ -23,7 +23,7 @@ import warp as wp  # noqa: E402
 
 wp.config.enable_backward = False  # must be set before importing modules that define Warp kernels
 
-import benny_nav  # noqa: E402,F401  (registers Isaac-Benny-Nav-v0)
+import benny_nav  # noqa: E402,F401  (registers Isaac-Benny-Nav-v1)
 from isaaclab_rl.entrypoints import run_train_cli  # noqa: E402
 
 

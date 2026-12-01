@@ -13,20 +13,20 @@ class CategoricalDistributionCfg(RslRlMLPModelCfg.DistributionCfg):
     """Categorical output distribution (see ``benny_nav/categorical.py``)."""
 
     class_name: str = "benny_nav.categorical:CategoricalDistribution"
-    num_classes: int = 4
+    num_classes: int = 3
 
 
 @configclass
 class BennyNavPPORunnerCfg(RslRlOnPolicyRunnerCfg):
-    num_steps_per_env = 64  # 64 * 0.1 s = 6.4 s of experience per env per update
-    max_iterations = 1000
+    num_steps_per_env = 32  # 32 macro decisions per env per update
+    max_iterations = 1500
     save_interval = 50
     experiment_name = "benny_nav"
     actor = RslRlMLPModelCfg(
         hidden_dims=[256, 128, 64],
         activation="elu",
         obs_normalization=False,
-        distribution_cfg=CategoricalDistributionCfg(num_classes=4),
+        distribution_cfg=CategoricalDistributionCfg(num_classes=3),
     )
     critic = RslRlMLPModelCfg(
         hidden_dims=[256, 128, 64],

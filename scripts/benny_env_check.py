@@ -1,16 +1,22 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Scripted checks of the Benny Isaac Lab environment (kinematics, LiDAR geometry, resets).
+"""Scripted checks of the Benny map-based macro-action environment (Isaac-Benny-Nav-v1).
 
-    ~/Omniverse/isaacsim-6.2/python.sh scripts/benny_env_check.py --num_envs 4 --check kinematics
-    ~/Omniverse/isaacsim-6.2/python.sh scripts/benny_env_check.py --num_envs 8 --check lidar
-    ~/Omniverse/isaacsim-6.2/python.sh scripts/benny_env_check.py --num_envs 64 --check random
+    # macro-action accuracy in PhysX (closed-loop wheel controller), error model off, then on (vs. kinematic model)
+    ~/Omniverse/isaacsim-6.2/python.sh scripts/benny_env_check.py --check motion --num_envs 64
+    # simulated SLAM maps -> PNG (logs/benny_env_check/maps.png)
+    ~/Omniverse/isaacsim-6.2/python.sh scripts/benny_env_check.py --check map --num_envs 16 --level 3
+    # virtual LiDAR on the map vs. analytic ranges to the true geometry
+    ~/Omniverse/isaacsim-6.2/python.sh scripts/benny_env_check.py --check lidar --num_envs 256 --level 3
+    # random policy: terminations, finiteness, throughput
+    ~/Omniverse/isaacsim-6.2/python.sh scripts/benny_env_check.py --check random --num_envs 2048 --steps 300
 """
 
 import argparse
 import contextlib
 import math
 import sys
+import time
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -24,17 +30,19 @@ import gymnasium as gym  # noqa: E402
 import torch  # noqa: E402
 
 import benny_nav  # noqa: E402
-from benny_nav.benny_nav_env_cfg import ARENA_SIZE_X, ARENA_SIZE_Y, NUM_BEAMS  # noqa: E402
+from benny_nav.deploy import contract as C  # noqa: E402
 
 from isaaclab.app import add_launcher_args, launch_simulation  # noqa: E402
 
 from isaaclab_tasks.utils import resolve_task_config, setup_preset_cli  # noqa: E402
 
 parser = argparse.ArgumentParser()
-parser.add_argument("--num_envs", type=int, default=4)
-parser.add_argument("--check", choices=["kinematics", "lidar", "random", "tip"], default="kinematics")
-parser.add_argument("--level", type=int, default=0, help="curriculum level (obstacles / goal distance)")
+parser.add_argument("--num_envs", type=int, default=16)
+parser.add_argument("--check", choices=["motion", "map", "lidar", "random"], default="random")
+parser.add_argument("--level", type=int, default=3, help="curriculum level (obstacles / goal distance)")
 parser.add_argument("--steps", type=int, default=200)
+parser.add_argument("--motion_model", choices=["kinematic", "physics"], default=None)
+parser.add_argument("--out", default="logs/benny_env_check")
 add_launcher_args(parser)
 argv = [a for a in sys.argv[1:] if a != "--headless"]
 args_cli, hydra_args = setup_preset_cli(parser, argv)
@@ -44,186 +52,243 @@ env_cfg, _ = resolve_task_config(benny_nav.TASK_ID, "")
 env_cfg.scene.num_envs = args_cli.num_envs
 env_cfg.curriculum_enabled = False
 env_cfg.curriculum_start_level = args_cli.level
+if args_cli.check == "motion":
+    env_cfg.motion_model = "physics"
+if args_cli.motion_model is not None:
+    env_cfg.motion_model = args_cli.motion_model
 args_cli.device = env_cfg.sim.device
+out_dir = Path(args_cli.out)
+out_dir.mkdir(parents=True, exist_ok=True)
+
+ERROR_MODEL_KEYS = (
+    "move_scale_std", "move_scale_bias", "move_lateral_std", "move_yaw_std_deg", "move_curvature_bias",
+    "rot_scale_std", "rot_scale_bias", "rot_offset_std_deg", "rot_offset_bias_deg", "rot_translation_std",
+)
+SLAM_NOISE_KEYS = (
+    "slam_range_noise", "slam_p_miss", "slam_p_spurious", "pose_bias_xy_std", "pose_bias_yaw_std_deg",
+    "map_bias_xy_std", "map_bias_yaw_std_deg", "loc_walk_xy_std", "loc_walk_yaw_std_deg", "obs_pose_xy_std",
+    "obs_pose_yaw_std_deg", "obs_heading_std_deg",
+)
 
 
-def act(env, value: int) -> torch.Tensor:
-    return torch.full((env.unwrapped.num_envs, 1), float(value), device=env.unwrapped.device)
+def act(u, value) -> torch.Tensor:
+    if isinstance(value, torch.Tensor):
+        return value.float().view(-1, 1).to(u.device)
+    return torch.full((u.num_envs, 1), float(value), device=u.device)
 
 
-def pose(env):
-    robot = env.unwrapped.scene["robot"]
-    s = env.unwrapped._robot_state()
-    pos = s["pos"] - env.unwrapped.scene.env_origins
-    return pos[:, :2].cpu(), s["heading"].cpu(), s["up_z"].cpu()
+def set_keys(cfg, keys, value=0.0, saved=None):
+    saved = {} if saved is None else saved
+    for k in keys:
+        saved.setdefault(k, getattr(cfg, k))
+        setattr(cfg, k, value)
+    return saved
+
+
+def clear_scene(u):
+    """Centre all robots in an empty arena far from the goal (no terminations during the motion test)."""
+    u._box_active[:] = False
+    parked = torch.zeros(u.num_envs, 7, device=u.device)
+    parked[:, :2] = u.scene.env_origins[:, :2]
+    parked[:, 2] = -5.0
+    parked[:, 6] = 1.0
+    for box in u._boxes:
+        box.write_root_pose_to_sim_index(root_pose=parked, env_ids=u._all_ids)
+    u._goal[:] = 100.0
+    pose = torch.zeros(u.num_envs, 3, device=u.device)
+    pose[:, 2] = (torch.rand(u.num_envs, device=u.device) * 2 - 1) * math.pi
+    u._pose[:] = pose
+    u._write_robot_pose(u._all_ids, pose)
+    u.episode_length_buf[:] = 0
+    u._wheel_cmd[:] = 0.0
+
+
+def true_pose(u):
+    if u._physics:
+        s = u._robot_state()
+        return torch.cat([s["xy"], s["yaw"].unsqueeze(-1)], dim=-1)
+    return u._pose.clone()
+
+
+def motion_stats(u, n_cmds: int):
+    """Execute n_cmds random commands from the arena centre; return realised vs. nominal errors per action."""
+    res = {a: {"along": [], "lat": [], "dyaw": []} for a in range(3)}
+    for _ in range(n_cmds):
+        clear_scene(u)
+        for _ in range(30):  # let the robot settle on its wheels after the teleport (physics only)
+            if u._physics:
+                u._robot.set_joint_velocity_target_index(target=torch.zeros_like(u._wheel_cmd), joint_ids=u._wheel_ids)
+                u.scene.write_data_to_sim()
+                u.sim.step(render=False)
+                u.scene.update(dt=u.physics_dt)
+        a = torch.randint(0, 3, (u.num_envs,), device=u.device)
+        p0 = true_pose(u)
+        u.step(act(u, a))
+        p1 = true_pose(u)
+        d = p1[:, :2] - p0[:, :2]
+        along = d[:, 0] * torch.cos(p0[:, 2]) + d[:, 1] * torch.sin(p0[:, 2])
+        lat = -d[:, 0] * torch.sin(p0[:, 2]) + d[:, 1] * torch.cos(p0[:, 2])
+        dyaw = torch.atan2(torch.sin(p1[:, 2] - p0[:, 2]), torch.cos(p1[:, 2] - p0[:, 2]))
+        for k in range(3):
+            m = a == k
+            res[k]["along"].append(along[m])
+            res[k]["lat"].append(lat[m])
+            res[k]["dyaw"].append(dyaw[m])
+    return {k: {q: torch.cat(v[q]) for q in v} for k, v in res.items()}
+
+
+def print_motion(label, stats, cfg):
+    nominal = {0: (cfg.move_step_m, 0.0), 1: (0.0, math.radians(cfg.rotate_step_deg)), 2: (0.0, -math.radians(cfg.rotate_step_deg))}
+    for k, name in enumerate(C.ACTION_NAMES):
+        s = stats[k]
+        if s["along"].numel() == 0:
+            continue
+        d_nom, y_nom = nominal[k]
+        print(
+            f"[check] {label:22s} {name:8s} n={s['along'].numel():4d}  along {s['along'].mean():+.4f}+-{s['along'].std():.4f} m "
+            f"(cmd {d_nom:.3f})  lateral {s['lat'].mean():+.4f}+-{s['lat'].std():.4f} m  "
+            f"dyaw {math.degrees(s['dyaw'].mean()):+7.2f}+-{math.degrees(s['dyaw'].std()):.2f} deg (cmd {math.degrees(y_nom):+.1f})"
+        )
 
 
 with launch_simulation(env_cfg, args_cli), contextlib.ExitStack() as cleanup:
     env = gym.make(benny_nav.TASK_ID, cfg=env_cfg)
     cleanup.callback(env.close)
     obs, _ = env.reset()
-    print("[check] obs shape", obs["policy"].shape, "action space", env.action_space)
     u = env.unwrapped
+    print(f"[check] motion model {u.cfg.motion_model}, decimation {u.cfg.decimation}, step_dt {u.step_dt:.3f} s, "
+          f"max episode length {u.max_episode_length} decisions, obs {tuple(obs['policy'].shape)}")
+    cfg = u.cfg
 
-    if args_cli.check == "kinematics":
-        # Place all robots at the origin heading +x, free of obstacles and goals (override via direct writes).
-        ids = torch.arange(u.num_envs, device=u.device)
-        q0 = torch.tensor([[0.5, 0.5, 0.5, 0.5]], device=u.device).expand(u.num_envs, 4)
-        pose0 = torch.cat([u.scene.env_origins[:, :3] + torch.tensor([0, 0, 0.025], device=u.device), q0], dim=-1)
-        u._robot.write_root_pose_to_sim_index(root_pose=pose0, env_ids=ids)
-        u._goal_xy_w[:] = u.scene.env_origins[:, :2] + 100.0  # far away, never reached
-        for name, action, seconds in (("STOP", 3, 0.5), ("DRIVE", 0, 3.0), ("TURN_L", 1, 2.0), ("TURN_R", 2, 2.0)):
-            xy0, yaw0, _ = pose(env)
-            min_up = 1.0
-            for _ in range(int(seconds / u.step_dt)):
-                env.step(act(env, action))
-                min_up = min(min_up, pose(env)[2].min().item())
-            xy1, yaw1, up = pose(env)
-            jv = u._robot.data.joint_vel.torch[:, u._wheel_ids].tolist()
-            tq = u._robot.data.applied_torque.torch[:, u._wheel_ids].tolist()
-            print(f"[check]   wheel joint vel {jv}\n[check]   torque {tq}\n[check]   target {u._wheel_targets[0].tolist()}")
-            dxy = (xy1 - xy0).norm(dim=-1)
-            dyaw = torch.remainder(yaw1 - yaw0 + math.pi, 2 * math.pi) - math.pi
-            print(
-                f"[check] {name:7s} {seconds:.1f}s: dpos={dxy.mean():.3f} m (v={dxy.mean() / seconds:.3f} m/s) "
-                f"dyaw={dyaw.mean():+.3f} rad (w={dyaw.mean() / seconds:+.3f} rad/s) up_z={up.mean():.3f} (min {min_up:.3f}) "
-                f"dx={(xy1 - xy0)[:, 0].mean():+.3f} dy={(xy1 - xy0)[:, 1].mean():+.3f}"
-            )
+    if args_cli.check == "motion":
+        n_cmds = max(2, args_cli.steps // 50)
+        saved = set_keys(cfg, ERROR_MODEL_KEYS, 0.0)
+        u._ep_move_scale[:] = 0.0
+        u._ep_curv[:] = 0.0
+        u._ep_rot_scale[:] = 0.0
+        u._ep_rot_off[:] = 0.0
+        stats = motion_stats(u, n_cmds)
+        print_motion("physics, no error", stats, cfg)
+        # command completion inside one RL step
+        print(f"[check] commands still active at the end of the RL step: {int(u._cmd_active.sum())}/{u.num_envs}")
+        mv = stats[0]["along"]
+        rot = torch.cat([stats[1]["dyaw"], -stats[2]["dyaw"]])
+        assert (mv - cfg.move_step_m).abs().mean() < 0.01, "MOVE distance off by > 1 cm"
+        assert (rot - math.radians(cfg.rotate_step_deg)).abs().mean() < math.radians(2.0), "ROTATE angle off by > 2 deg"
+        # error model on: physics vs. kinematic distribution (per-episode biases resampled at reset)
+        for k, v in saved.items():
+            setattr(cfg, k, v)
+        env.reset()
+        print_motion("physics, error model", motion_stats(u, n_cmds), cfg)
+        u._physics = False
+        env.reset()
+        print_motion("kinematic, error model", motion_stats(u, n_cmds), cfg)
+        print("[check] fell at the end of the test:", int(u._fell.sum()))
+
+    elif args_cli.check == "map":
+        import matplotlib
+
+        matplotlib.use("Agg")
+        import matplotlib.patches as mpatches
+        import matplotlib.pyplot as plt
+
+        n_show = min(8, u.num_envs)
+        for _ in range(args_cli.steps if args_cli.steps < 50 else 6):
+            obs, *_ = env.step(act(u, torch.randint(0, 3, (u.num_envs,), device=u.device)))
+        grids = u._slam.grid.cpu().numpy()
+        rays = obs["policy"][:, C.OBS_RAYS].cpu().numpy() * C.RAY_D_MAX
+        fig, axes = plt.subplots(math.ceil(n_show / 2), 2, figsize=(12, 3.2 * math.ceil(n_show / 2)))
+        cmap = matplotlib.colors.ListedColormap(["#bbbbbb", "#ffffff", "#222222"])
+        for e, ax in zip(range(n_show), axes.flat):
+            g = grids[e]
+            img = (g >= 0).astype(int) + (g >= C.OCC_THRESHOLD).astype(int)
+            extent = (C.GRID_ORIGIN_X, C.GRID_ORIGIN_X + C.GRID_W * C.GRID_RES, C.GRID_ORIGIN_Y, C.GRID_ORIGIN_Y + C.GRID_H * C.GRID_RES)
+            ax.imshow(img, origin="lower", extent=extent, cmap=cmap, vmin=0, vmax=2)
+            ax.add_patch(mpatches.Rectangle((-1, -0.5), 2, 1, fill=False, ec="blue", lw=1.5))
+            for b in range(u._box_c.shape[1]):
+                if not bool(u._box_active[e, b]):
+                    continue
+                c = u._box_c[e, b].cpu().numpy()
+                h = u._box_h[e, b].cpu().numpy()
+                yaw = float(u._box_yaw[e, b])
+                corner = c - (math.cos(yaw) * h[0] - math.sin(yaw) * h[1], math.sin(yaw) * h[0] + math.cos(yaw) * h[1])
+                ax.add_patch(mpatches.Rectangle(corner, 2 * h[0], 2 * h[1], angle=math.degrees(yaw), fill=False, ec="red", lw=1))
+            p = u._pose[e].cpu().numpy()
+            q = u._obs_pose[e].cpu().numpy()
+            ax.add_patch(mpatches.Circle(p[:2], C.ROBOT_RADIUS, fill=False, ec="green"))
+            for k in range(C.NUM_RAYS):
+                a = q[2] + k * C.RAY_SPACING_RAD
+                ax.plot([q[0], q[0] + rays[e, k] * math.cos(a)], [q[1], q[1] + rays[e, k] * math.sin(a)], c="orange", lw=0.4)
+            ax.arrow(p[0], p[1], 0.12 * math.cos(p[2]), 0.12 * math.sin(p[2]), color="green", width=0.01)
+            gx, gy = u._goal[e].cpu().numpy()
+            ax.add_patch(mpatches.Circle((gx, gy), C.SUCCESS_RADIUS, fill=False, ec="magenta", ls="--"))
+            mode = ["empty", "partial", "full"][int(u._reveal_mode[e])]
+            ax.set_title(f"env {e}: start map {mode}, step {int(u.episode_length_buf[e])}", fontsize=9)
+            ax.set_xlim(extent[0], extent[1])
+            ax.set_ylim(extent[2], extent[3])
+            ax.set_aspect("equal")
+        fig.suptitle("SLAM grid (white free / grey unknown / black occupied), true boxes red, virtual LiDAR orange")
+        fig.tight_layout()
+        path = out_dir / "maps.png"
+        fig.savefig(path, dpi=110)
+        known = (u._slam.grid >= 0).float().mean().item()
+        print(f"[check] saved {path}; mean known fraction of the grid {known:.2f}")
 
     elif args_cli.check == "lidar":
-        assert obs["policy"].shape == (u.num_envs, 81), f"Expected obs shape ({u.num_envs}, 81), got {obs['policy'].shape}"
-        obs_reset = obs["policy"][:, :NUM_BEAMS].clone()
-        obs, *_ = env.step(act(env, 3))
-        stale_err = (obs["policy"][:, :NUM_BEAMS] - obs_reset).abs().max().item()
-        print(f"[check] max |scan after reset - scan after 1 STOP step| = {stale_err:.4f} (normalised; ~0 if fresh)")
-        for step in range(4):
-            obs, *_ = env.step(act(env, 3))
-        lidar_norm = obs["policy"][:, :NUM_BEAMS]
-        assert (lidar_norm >= 0.0).all() and (lidar_norm <= 1.0).all(), "lidar_norm out of [0, 1] bounds"
-        ranges = lidar_norm * env_cfg.lidar_d_max
-        torch.set_printoptions(precision=2, linewidth=200)
-        res_deg = 360.0 / NUM_BEAMS
-        for i in range(min(4, u.num_envs)):
-            xy, yaw, _ = pose(env)
-            rel_goal = u._goal_xy_w[i].cpu() - (u.scene.env_origins[i, :2].cpu() + xy[i])
-            print(f"[check] env {i}: pos={xy[i].tolist()} yaw={yaw[i]:.2f} goal_rel={rel_goal.tolist()}")
-            print(f"[check]   ranges (beam 0 = forward, cw, {res_deg:.1f} deg, d_max={env_cfg.lidar_d_max} m):")
-            print(ranges[i].cpu())
-        print("[check] min/mean range over envs:", ranges.min().item(), ranges.mean().item())
-        # Analytic comparison for envs with walls and no obstacles: find the beam convention that fits.
-        # In world right-handed XY (x=forward, y=left at yaw=0), sign=-1 corresponds to clockwise (CW) from forward.
-        xy, yaw, _ = pose(env)
-        hx, hy = ARENA_SIZE_X / 2, ARENA_SIZE_Y / 2
-        d_max = env_cfg.lidar_d_max
-        d_min = env_cfg.lidar_d_min
-        k = torch.arange(NUM_BEAMS, device=ranges.device).float() * math.radians(res_deg)
-        cw_zero_err = None
-        for off_deg in range(-180, 180, int(res_deg)):
-            for sgn in (1.0, -1.0):
-                errs = []
-                for i in range(u.num_envs):
-                    if (ranges[i] > d_max - 0.05).all():
-                        continue  # no walls in this env
-                    ang = yaw[i] + math.radians(off_deg) + sgn * k
-                    dx, dy = torch.cos(ang), torch.sin(ang)
-                    tx = torch.where(dx > 0, (hx - xy[i, 0]) / dx, (-hx - xy[i, 0]) / dx)
-                    ty = torch.where(dy > 0, (hy - xy[i, 1]) / dy, (-hy - xy[i, 1]) / dy)
-                    exp = torch.minimum(tx.abs().clamp(max=d_max), ty.abs().clamp(max=d_max)).clamp(min=d_min, max=d_max)
-                    errs.append((exp - ranges[i]).abs().mean().item())
-                if errs:
-                    mean_err = sum(errs) / len(errs)
-                    if off_deg == 0 and sgn == -1.0:
-                        cw_zero_err = mean_err
-                    if mean_err < 0.1:
-                        dir_label = "CW" if sgn < 0 else "CCW"
-                        print(f"[check] beam model fit: offset {off_deg} deg, sign {sgn:+.0f} ({dir_label}): mean abs err {mean_err:.3f} m")
-        if cw_zero_err is not None:
-            assert cw_zero_err < 0.05, f"Expected CW offset 0 deg fit err < 0.05 m, got {cw_zero_err:.3f} m"
+        # Noise-free SLAM + fully revealed map: the virtual LiDAR must match analytic ranges to the true boxes and the
+        # arena boundary (up to the grid discretisation), and ray k must point at +5k deg CCW.
+        from benny_nav.sim_slam import ray_box_distance
 
-        # Host-vs-sim equivalence test: generate synthetic 450-point LD06 scan (CW degrees) for a walled env and bin to 72 CW sectors.
-        m = 450
-        angles_cw_deg = torch.linspace(0.0, 360.0 * (1.0 - 1.0 / m), m, device=ranges.device)
-        walled_indices = [i for i in range(u.num_envs) if not (ranges[i] > d_max - 0.05).all()]
-        test_i = walled_indices[0] if walled_indices else 0
-        ang_w = yaw[test_i] - angles_cw_deg * (math.pi / 180.0)
-        dx_m, dy_m = torch.cos(ang_w), torch.sin(ang_w)
-        tx_m = torch.where(dx_m > 0, (hx - xy[test_i, 0]) / dx_m, (-hx - xy[test_i, 0]) / dx_m)
-        ty_m = torch.where(dy_m > 0, (hy - xy[test_i, 1]) / dy_m, (-hy - xy[test_i, 1]) / dy_m)
-        pts_dist = torch.minimum(tx_m.abs().clamp(max=d_max), ty_m.abs().clamp(max=d_max))
-        if not walled_indices:
-            pts_dist = torch.full_like(pts_dist, d_max + 1.0)
-        bins = torch.full((NUM_BEAMS,), d_max, device=ranges.device)
-        valid_pts = pts_dist >= d_min
-        idx = (torch.remainder(angles_cw_deg[valid_pts] + 0.5 * res_deg, 360.0) // res_deg).long() % NUM_BEAMS
-        bins.scatter_reduce_(0, idx, pts_dist[valid_pts].clamp(max=d_max), reduce="amin", include_self=True)
-        host_norm = (bins.clamp(min=d_min, max=d_max) / d_max).clamp(0.0, 1.0)
-        sim_host_diff = (host_norm - lidar_norm[test_i]).abs().mean().item()
-        print(f"[check] host 450-pt CW binning vs sim 72-beam (env {test_i}) mean abs diff (normalised): {sim_host_diff:.4f}")
-        assert sim_host_diff < 0.01, f"Host-vs-sim binning mismatch: {sim_host_diff:.4f}"
+        set_keys(cfg, SLAM_NOISE_KEYS, 0.0)
+        cfg.reveal_probs = (0.0, 0.0, 1.0)
+        cfg.reveal_full_views = 12
+        cfg.map_update_prob = 1.0
+        obs, _ = env.reset()
+        obs, *_ = env.step(act(u, torch.randint(1, 3, (u.num_envs,), device=u.device)))  # rotate in place
+        pose = u._obs_pose
+        rng = obs["policy"][:, C.OBS_RAYS] * C.RAY_D_MAX
+        ang = pose[:, 2:3] + torch.arange(C.NUM_RAYS, device=u.device) * C.RAY_SPACING_RAD
+        d_box = ray_box_distance(pose[:, :2], ang, u._box_c, u._box_h, u._box_yaw, u._box_active, C.RAY_D_MAX)
+        ca, sa = torch.cos(ang), torch.sin(ang)
+        eps = 1e-9
+        tx = torch.where(ca > 0, (1.0 - pose[:, 0:1]) / ca.clamp(min=eps), (-1.0 - pose[:, 0:1]) / ca.clamp(max=-eps))
+        ty = torch.where(sa > 0, (0.5 - pose[:, 1:2]) / sa.clamp(min=eps), (-0.5 - pose[:, 1:2]) / sa.clamp(max=-eps))
+        d_bnd = torch.minimum(tx, ty)
+        expected = torch.minimum(d_box, d_bnd).clamp(max=C.RAY_D_MAX)
+        alive = ~u.reset_buf
+        err = (rng - expected)[alive]
+        print(f"[check] virtual LiDAR vs analytic (true geometry), {int(alive.sum())} envs x {C.NUM_RAYS} rays:")
+        print(f"[check]   mean error {err.mean():+.4f} m, mean |error| {err.abs().mean():.4f} m, "
+              f"median |error| {err.abs().median():.4f} m, 95% |error| {err.abs().quantile(0.95):.4f} m")
+        print(f"[check]   rays with |error| > 0.10 m: {100 * (err.abs() > 0.10).float().mean():.2f} % (map shadows / unseen box faces)")
+        # direction convention: in an empty arena from the centre facing +x: ray 0 -> 1.0 m, ray 18 (left) -> 0.5 m
+        from benny_nav.obs_torch import VirtualLidar
 
-    elif args_cli.check == "tip":
-        # Random actions in open space (goal far away, robots re-centred): which action transitions tip the robot?
-        ids = torch.arange(u.num_envs, device=u.device)
-        q0 = torch.tensor([[0.5, 0.5, 0.5, 0.5]], device=u.device).expand(u.num_envs, 4)
-        pose0 = torch.cat([u.scene.env_origins[:, :3] + torch.tensor([0, 0, 0.025], device=u.device), q0], dim=-1)
-        u._robot.write_root_pose_to_sim_index(root_pose=pose0, env_ids=ids)
-        u._goal_xy_w[:] = u.scene.env_origins[:, :2] + 100.0
-        prev = torch.full((u.num_envs,), 3, device=u.device)
-        counts: dict = {}
-        worst = 1.0
-        for _ in range(args_cli.steps):
-            a = torch.randint(0, 4, (u.num_envs,), device=u.device)
-            env.step(a.float().unsqueeze(-1))
-            up = pose(env)[2]
-            worst = min(worst, up.min().item())
-            for i in torch.nonzero(up < 0.9).flatten().tolist():
-                key = f"{int(prev[i])}->{int(a[i])}"
-                if len(counts) < 6:
-                    from isaaclab.utils.math import quat_apply_inverse
-
-                    q = u._robot.data.root_quat_w.torch[i : i + 1]
-                    zb = quat_apply_inverse(q, torch.tensor([[0.0, 0.0, 1.0]], device=u.device))[0].tolist()
-                    wv = u._robot.data.joint_vel.torch[i].tolist()
-                    print(f"[check] tip detail {key}: world-up in body frame (x=side,y=up,z=front)={[round(x,2) for x in zb]} "
-                          f"joint_vel={[round(x,1) for x in wv]} pos_z={u._robot.data.root_pos_w.torch[i,2].item():.3f}")
-                counts[key] = counts.get(key, 0) + 1
-            if (up < 0.9).any():
-                bad = torch.nonzero(up < 0.9).flatten()
-                bad_w = wp.from_torch(bad)
-                u._robot.write_root_pose_to_sim_index(root_pose=pose0[bad], env_ids=bad_w)
-                u._robot.write_root_velocity_to_sim_index(root_velocity=torch.zeros(len(bad), 6, device=u.device), env_ids=bad_w)
-            prev = a
-        print(f"[check] tip events (prev->cur action): {counts}; worst up_z {worst:.3f}")
+        vl = VirtualLidar(u.device)
+        g = torch.zeros(1, C.GRID_H, C.GRID_W, dtype=torch.int8, device=u.device)
+        r0 = vl.ranges(vl.mask(g), torch.tensor([[0.3, 0.1, 0.0]], device=u.device))[0] * C.RAY_D_MAX
+        print(f"[check]   empty arena from (0.3, 0.1) facing +x: ray0 {r0[0]:.3f} (exp 0.70)  ray18/left {r0[18]:.3f} (exp 0.40)  "
+              f"ray36/back {r0[36]:.3f} (exp 1.30)  ray54/right {r0[54]:.3f} (exp 0.60)")
+        assert abs(r0[18] - 0.40) < 0.03 and abs(r0[54] - 0.60) < 0.03, "ray order is not CCW"
+        assert err.abs().median() < 0.04, "virtual LiDAR does not match the true geometry"
 
     else:
+        totals: dict = {}
         total_reward = 0.0
-        term_counts: dict = {}
-        fell_log: list = []
-        orig_reset = u._reset_idx
-
-        def spy_reset(env_ids):
-            ids_t = wp.to_torch(env_ids) if isinstance(env_ids, wp.array) else torch.as_tensor(env_ids, device=u.device)
-            for i in ids_t.tolist():
-                if bool(u._fell[i]) and len(fell_log) < 12:
-                    rel = (u._robot.data.root_pos_w.torch[i, :2] - u.scene.env_origins[i, :2]).tolist()
-                    fell_log.append(
-                        f"len={int(u.episode_length_buf[i])} pos=({rel[0]:.2f},{rel[1]:.2f}) "
-                        f"min_range={u._min_range[i]:.3f} act={int(u._action[i])} prev={int(u._prev_action[i])}"
-                    )
-            return orig_reset(env_ids)
-
-        u._reset_idx = spy_reset
+        t0 = time.time()
         for step in range(args_cli.steps):
-            actions = torch.randint(0, 4, (u.num_envs, 1), device=u.device).float()
+            actions = torch.randint(0, 3, (u.num_envs, 1), device=u.device).float()
             obs, rew, term, trunc, extras = env.step(actions)
             total_reward += rew.mean().item()
             for key, val in (extras.get("log") or {}).items():
                 if key.startswith("Episode_Termination/"):
-                    term_counts[key] = term_counts.get(key, 0) + int(val)
+                    totals[key] = totals.get(key, 0) + int(val)
             assert torch.isfinite(obs["policy"]).all(), "non-finite observation"
             assert torch.isfinite(rew).all(), "non-finite reward"
+        torch.cuda.synchronize()
+        dt = time.time() - t0
         print(f"[check] random policy {args_cli.steps} steps ok, mean step reward {total_reward / args_cli.steps:.4f}")
-        print("[check] termination counts over run:", term_counts)
-        for line in fell_log:
-            print("[check] fell:", line)
+        print(f"[check] throughput {args_cli.steps * u.num_envs / dt:.0f} env-steps/s ({dt / args_cli.steps * 1000:.1f} ms/step)")
+        print("[check] termination counts over run:", totals)
+        print("[check] obs min/max:", obs["policy"].min().item(), obs["policy"].max().item())
     print("[check] done")
