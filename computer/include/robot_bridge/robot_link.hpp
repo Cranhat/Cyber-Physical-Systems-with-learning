@@ -20,7 +20,7 @@ namespace robot_bridge
 enum class CommandType : uint32_t
 {
     Move = 0,        // value in meters
-    Rotate = 1,      // value in degrees
+    Rotate = 1,      // value in degrees, counter-clockwise positive (sent to the robot negated: it is clockwise)
     Cancel = 2,      // robot stops the current move and drops its queue
     Reboot = 3,      // cancels, robot restarts ~1 s after the response (only way out of DEBUG)
     EnterDebug = 4,  // cancels, robot goes to DEBUG and sends all settings

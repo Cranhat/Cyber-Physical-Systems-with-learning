@@ -5,8 +5,9 @@
 #   ./computer/scripts/ros.sh bridge       the same without SLAM
 #   ./computer/scripts/ros.sh rviz         start with RViz2 (bridge + SLAM + RViz2 in one launch)
 #   ./computer/scripts/ros.sh move 0.2     move 0.2 m          (from a 2nd terminal)
-#   ./computer/scripts/ros.sh rotate 90    rotate o 90°
+#   ./computer/scripts/ros.sh rotate 90    rotate 90° counter-clockwise (left), -90 = right
 #   ./computer/scripts/ros.sh status | result | odom | scan | clear
+#   ./computer/scripts/ros.sh pose | velocity | heading   model inputs: SLAM pose, KF velocity / heading
 #   ./computer/scripts/ros.sh map           /map_metadata
 #   ./computer/scripts/ros.sh save_map room saves computer/maps/room.pgm/.yaml + room.posegraph/.data
 #   ./computer/scripts/ros.sh view          RViz2 only, next to a running node ("view odom" without SLAM)
@@ -40,6 +41,9 @@ case "${1:-start}" in
     result) ros ros2 topic echo /robot_bridge/result; exit ;;
     odom)   ros ros2 topic echo --once /odom; exit ;;
     scan)   ros ros2 topic echo --once /scan; exit ;;
+    pose)   ros ros2 topic echo --once /robot_bridge/pose; exit ;;
+    velocity) ros ros2 topic echo --once /robot_bridge/velocity; exit ;;
+    heading) ros ros2 topic echo --once /robot_bridge/heading; exit ;;
     clear)  ros ros2 service call /robot_bridge/clear_queue std_srvs/srv/Trigger; exit ;;
     map)    ros ros2 topic echo --once /map_metadata; exit ;;
     save_map)

@@ -80,7 +80,8 @@ void RobotLink::encodeRequest(const Command &c, uint8_t out[kRequestSize])
 {
     const uint32_t type = static_cast<uint32_t>(c.type);
     const float distance = c.type == CommandType::Move ? c.value : 0.0F;
-    const float angle = c.type == CommandType::Rotate ? c.value : 0.0F;
+    // PC side: counter-clockwise positive (ROS); the robot turns clockwise for a positive angle
+    const float angle = c.type == CommandType::Rotate ? -c.value : 0.0F;
     const uint32_t value = c.type == CommandType::Configure ? c.setting : 0;
     std::memset(out, 0, kRequestSize);
     out[0] = kRequestType;

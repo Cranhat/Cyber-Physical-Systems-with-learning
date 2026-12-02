@@ -126,18 +126,19 @@ bool TCPserver::connectSock()
         if (setsockopt(sfd, SOL_SOCKET, SO_REUSEADDR, (const char*) & yes, sizeof(int)) == -1)
         {
             perror("setsockopt");
-            return false;
+            freeaddrinfo(servinfo);
+            return false;  // sfd is closed by closeSock()
         }
 
         if (bind(sfd, p->ai_addr, p->ai_addrlen) == -1)
         {
+            perror("server: bind");
 #ifdef _WIN32
             closesocket(sfd);
 #else
             close(sfd);
 #endif
-
-            perror("server: bind");
+            sfd = (socket_t)-1;  // closed here, closeSock() must not close it again
             continue;
         }
 

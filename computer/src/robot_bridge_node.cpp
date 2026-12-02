@@ -24,12 +24,17 @@ RobotBridgeNode::RobotBridgeNode() : Node("robot_bridge")
     baseFrame_ = declare_parameter<std::string>("base_frame_id", "base_link");
     lidarFrame_ = declare_parameter<std::string>("lidar_frame_id", "laser");
     publishTf_ = declare_parameter<bool>("publish_tf", true);
+    mapFrame_ = declare_parameter<std::string>("map_frame_id", "map");
 
     statusPub_ = create_publisher<DiagnosticStatus>("~/status", rclcpp::QoS(1).transient_local());
     resultPub_ = create_publisher<DiagnosticStatus>("~/result", rclcpp::QoS(50).reliable());
     settingsPub_ = create_publisher<DiagnosticStatus>("~/settings", rclcpp::QoS(1).transient_local());
     odomPub_ = create_publisher<nav_msgs::msg::Odometry>("odom", rclcpp::SensorDataQoS());
     scanPub_ = create_publisher<sensor_msgs::msg::LaserScan>("scan", rclcpp::SensorDataQoS());
+    // Isaac Lab model inputs (the occupancy grid comes straight from slam_toolbox on /map)
+    velocityPub_ = create_publisher<geometry_msgs::msg::TwistStamped>("~/velocity", 10);
+    headingPub_ = create_publisher<geometry_msgs::msg::QuaternionStamped>("~/heading", 10);
+    posePub_ = create_publisher<geometry_msgs::msg::PoseStamped>("~/pose", 10);
 
     moveSub_ = create_subscription<Float32>("~/move", 10, [this](const Float32 &m) {
         enqueue({CommandType::Move, m.data});
@@ -56,6 +61,8 @@ RobotBridgeNode::RobotBridgeNode() : Node("robot_bridge")
     debugSrv_ = requestService("~/enter_debug", CommandType::EnterDebug);
     tf_ = std::make_unique<tf2_ros::TransformBroadcaster>(*this);
     staticTf_ = std::make_unique<tf2_ros::StaticTransformBroadcaster>(*this);
+    tfBuffer_ = std::make_unique<tf2_ros::Buffer>(get_clock());
+    tfListener_ = std::make_unique<tf2_ros::TransformListener>(*tfBuffer_);
     publishLaserMount();
     statusTimer_ = create_wall_timer(std::chrono::milliseconds(200), [this]() { publishStatus(); });
 
@@ -227,6 +234,61 @@ void RobotBridgeNode::publishOdometry(const MotionFrame &m)
         t.transform.rotation = o.pose.pose.orientation;
         tf_->sendTransform(t);
     }
+
+    publishModelInputs(o, yaw);
+}
+
+void RobotBridgeNode::publishModelInputs(const nav_msgs::msg::Odometry &o, double yaw)
+{
+    // all stamped with o.header.stamp: the time the PC received the robot's estimate
+
+    // linear.x [m/s] along the direction of travel (negative = backward), angular.z [rad/s] counter-clockwise
+    geometry_msgs::msg::TwistStamped v;
+    v.header.stamp = o.header.stamp;
+    v.header.frame_id = baseFrame_;
+    v.twist = o.twist.twist;
+    velocityPub_->publish(v);
+
+    // heading since robot boot, rotation about z in odom, counter-clockwise: yaw = 2 * atan2(z, w) in -pi..pi
+    const double wrapped = std::atan2(std::sin(yaw), std::cos(yaw));  // w >= 0, so the formula stays in -pi..pi
+    geometry_msgs::msg::QuaternionStamped h;
+    h.header.stamp = o.header.stamp;
+    h.header.frame_id = odomFrame_;
+    h.quaternion.z = std::sin(wrapped / 2.0);
+    h.quaternion.w = std::cos(wrapped / 2.0);
+    headingPub_->publish(h);
+
+    // Pose on the SLAM map: latest TF map -> odom (slam_toolbox, ~ scan rate) * current odometry.
+    // Not a lookup map -> base_link: that returns the last common time, i.e. lags behind at the SLAM rate.
+    geometry_msgs::msg::TransformStamped t;
+    try
+    {
+        t = tfBuffer_->lookupTransform(mapFrame_, odomFrame_, tf2::TimePointZero);
+    }
+    catch (const tf2::TransformException &e)
+    {
+        if (haveMapPose_)
+            RCLCPP_WARN(get_logger(), "no robot pose on the map (is slam_toolbox running?): %s", e.what());
+        haveMapPose_ = false;
+        return;
+    }
+    if (!haveMapPose_)
+        RCLCPP_INFO(get_logger(), "robot pose on the map available, publishing ~/pose");
+    haveMapPose_ = true;
+
+    const auto &q = t.transform.rotation;
+    const double mapYaw = std::atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z));
+    const double c = std::cos(mapYaw), s = std::sin(mapYaw);
+    const double robotYaw = mapYaw + yaw;
+
+    geometry_msgs::msg::PoseStamped p;
+    p.header.stamp = o.header.stamp;  // time of the odometry sample
+    p.header.frame_id = mapFrame_;
+    p.pose.position.x = t.transform.translation.x + c * x_ - s * y_;
+    p.pose.position.y = t.transform.translation.y + s * x_ + c * y_;
+    p.pose.orientation.z = std::sin(robotYaw / 2.0);
+    p.pose.orientation.w = std::cos(robotYaw / 2.0);
+    posePub_->publish(p);
 }
 
 // Where the LD06 sits on the robot. laser_yaw turns the scan if the lidar's 0 deg does not point forward.
@@ -281,7 +343,8 @@ void RobotBridgeNode::addLidarFrame(const LiData &f)
         if (range < 0.02F || range > 12.0F)
             continue;
         const double angle = (f.startAngle + span * i / 11.0) / 100.0;
-        const int bin = static_cast<int>(std::lround(360.0 - angle)) % 360;
+        // a frame crossing 0 deg has angles above 360: wrap into 0..359 (% alone can give a negative bin)
+        const int bin = (static_cast<int>(std::lround(360.0 - angle)) % 360 + 360) % 360;
         if (std::isnan(scan_.ranges[bin]) || range < scan_.ranges[bin])
         {
             scan_.ranges[bin] = range;

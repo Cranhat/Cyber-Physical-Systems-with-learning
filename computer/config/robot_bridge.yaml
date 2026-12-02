@@ -10,6 +10,7 @@ robot_bridge:
     power_mode: 220                  # default PWM duty x/255 of a command: 100 slow 255 overdrive
     odom_frame_id: odom
     base_frame_id: base_link
+    map_frame_id: map                # ~/pose = TF map_frame_id -> base_frame_id (slam_toolbox)
     lidar_frame_id: laser
     publish_tf: true                 # TF odom -> base_link (from the odometry) and base_link -> laser (needed by slam_toolbox)
     laser_x: 0.0                     # [m] lidar position on the robot, relative to base_link

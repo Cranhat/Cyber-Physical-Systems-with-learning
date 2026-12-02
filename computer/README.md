@@ -23,7 +23,7 @@ bajty z UART lidaru i ramki bywają ucięte.
 
 ## Jak działa
 
-* Komendy (`move` [m], `rotate` [°]) wychodzą z mocą `power_mode` (duty x/255, min. 100) i dostają **id żądania** (1, 2, 3, …), trafiają do kolejki i są wysyłane do robota
+* Komendy (`move` [m], `rotate` [°], przeciwnie do ruchu wskazówek zegara, jak w ROS) wychodzą z mocą `power_mode` (duty x/255, min. 100) i dostają **id żądania** (1, 2, 3, …), trafiają do kolejki i są wysyłane do robota
   **pojedynczo**: następna wychodzi dopiero po pakiecie RESPONSE z id poprzedniej.
 * RESPONSE `status = 0` → komenda wykonana, `1` → nieudana (reszta bufora jest wtedy odrzucana, bo kolejne ruchy
   zakładały wykonanie poprzedniego). Odpowiedź z nieznanym id (np. spóźniona) jest ignorowana.
@@ -71,6 +71,23 @@ Launch uruchamia razem z mostem gotowy `slam_toolbox` w trybie *online async map
 * `save_map NAZWA` zapisuje `maps/NAZWA.pgm + .yaml` (mapa w formacie nav2) i `maps/NAZWA.posegraph + .data`
   (graf slam_toolbox; żeby kontynuować mapowanie, ustaw `map_file_name` w `config/slam_toolbox.yaml`).
 
+## Interfejs modelu Isaac Lab
+
+| topic | typ | znaczenie |
+|---|---|---|
+| `/map` | `nav_msgs/OccupancyGrid` | mapa prosto ze slam_toolbox (QoS reliable + transient local) |
+| `/robot_bridge/pose` | `geometry_msgs/PoseStamped` | pozycja robota na mapie SLAM: ostatni TF `map → odom` (slam_toolbox) złożony z bieżącą odometrią, rama `map_frame_id`. Bez SLAM-u nie jest publikowana |
+| `/robot_bridge/velocity` | `geometry_msgs/TwistStamped` | z filtru Kalmana robota: `twist.linear.x` = prędkość [m/s], ujemna = do tyłu; `twist.angular.z` = prędkość kątowa [rad/s], przeciwnie do wskazówek zegara. Rama `base_link` |
+| `/robot_bridge/heading` | `geometry_msgs/QuaternionStamped` | kąt obrotu z filtru Kalmana robota jako obrót wokół Z w ramie `odom`: `yaw = 2·atan2(z, w)` [rad], przeciwnie do wskazówek zegara (jak w ROS), w zakresie −π..π |
+| `/robot_bridge/move` | `std_msgs/Float32` | model → robot: jazda o [m] |
+| `/robot_bridge/rotate` | `std_msgs/Float32` | model → robot: obrót o [°], dodatni przeciwnie do ruchu wskazówek zegara (jak `heading` i `pose`; most odwraca znak dla robota) |
+| `/robot_bridge/result` | `diagnostic_msgs/DiagnosticStatus` | robot → model: ruch ukończony (`OK`) lub nieudany (`ERROR`) |
+
+`velocity`, `heading` i `pose` przychodzą z każdym pakietem ruchu robota (ok. 20 Hz), z tym samym `header.stamp`:
+czasem odebrania pakietu na komputerze (zegar ROS, jak w `/odom` i `/scan`). `heading` to kąt od startu robota
+(rama `odom`), a orientacja w `pose` to kąt na mapie, poprawiony przez SLAM.
+Model powinien wysyłać następny ruch po wyniku poprzedniego na `~/result`, bo komendy w buforze wykonują się po kolei.
+
 ## Wizualizacja (RViz2)
 
 [config/robot_bridge.rviz](config/robot_bridge.rviz): widok z góry z mapą `/map`, skanem `/scan` (czerwone punkty),
@@ -92,8 +109,8 @@ Komendy wysyła się z drugiego terminala, tym samym skryptem.
 ```bat
 computer\scripts\ros.cmd
 computer\scripts\ros.cmd move 0.2      # w drugim terminalu
-computer\scripts\ros.cmd rotate 90
-computer\scripts\ros.cmd status        # albo: result | odom | scan | map | clear | shell | stop | rebuild
+computer\scripts\ros.cmd rotate 90      # w lewo (przeciwnie do wskazówek zegara), -90 w prawo
+computer\scripts\ros.cmd status        # albo: result | odom | scan | map | pose | velocity | heading | clear | shell | stop | rebuild
 computer\scripts\ros.cmd save_map room  # mapa do computer\maps\room.*
 computer\scripts\ros.cmd rviz           # okno RViz2
 computer\scripts\ros.cmd bridge         # start bez SLAM-u

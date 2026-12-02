@@ -6,11 +6,14 @@
 #
 # From a second terminal, while the node runs:
 #   computer\scripts\ros.cmd move 0.2     move 0.2 m
-#   computer\scripts\ros.cmd rotate 90    rotate o 90°
+#   computer\scripts\ros.cmd rotate 90    rotate 90° counter-clockwise (left), -90 = right
 #   computer\scripts\ros.cmd status
 #   computer\scripts\ros.cmd result
 #   computer\scripts\ros.cmd odom
 #   computer\scripts\ros.cmd scan
+#   computer\scripts\ros.cmd pose         robot pose on the SLAM map (model input)
+#   computer\scripts\ros.cmd velocity     velocity from the robot's KF (model input)
+#   computer\scripts\ros.cmd heading      heading from the robot's KF (model input)
 #   computer\scripts\ros.cmd map          map size / resolution (/map_metadata)
 #   computer\scripts\ros.cmd save_map room   saves computer\maps\room.pgm/.yaml + room.posegraph/.data
 #   computer\scripts\ros.cmd rviz         RViz2 window (WSLg); "rviz odom" after a start without SLAM
@@ -73,6 +76,9 @@ switch ($Action) {
     "result"  { Invoke-Ros "ros2 topic echo /robot_bridge/result" }
     "odom"    { Invoke-Ros "ros2 topic echo --once /odom" }
     "scan"    { Invoke-Ros "ros2 topic echo --once /scan" }
+    "pose"    { Invoke-Ros "ros2 topic echo --once /robot_bridge/pose" }
+    "velocity" { Invoke-Ros "ros2 topic echo --once /robot_bridge/velocity" }
+    "heading" { Invoke-Ros "ros2 topic echo --once /robot_bridge/heading" }
     "map"     { Invoke-Ros "ros2 topic echo --once /map_metadata" }
     "save_map" {
         if ($Value -notmatch '^[\w-]+$') { Write-Host "FAIL  save_map needs a name, e.g. save_map room" -ForegroundColor Red; exit 1 }

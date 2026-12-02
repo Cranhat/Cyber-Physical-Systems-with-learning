@@ -4,17 +4,24 @@
 
 #include <diagnostic_msgs/msg/diagnostic_status.hpp>
 #include <diagnostic_msgs/msg/key_value.hpp>
+#include <geometry_msgs/msg/pose_stamped.hpp>
+#include <geometry_msgs/msg/quaternion_stamped.hpp>
+#include <geometry_msgs/msg/twist_stamped.hpp>
 #include <nav_msgs/msg/odometry.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/laser_scan.hpp>
 #include <std_msgs/msg/float32.hpp>
 #include <std_srvs/srv/trigger.hpp>
 #if __has_include(<tf2_ros/transform_broadcaster.hpp>)  // Jazzy (the .h headers are deprecated there)
+#include <tf2_ros/buffer.hpp>
 #include <tf2_ros/static_transform_broadcaster.hpp>
 #include <tf2_ros/transform_broadcaster.hpp>
+#include <tf2_ros/transform_listener.hpp>
 #else  // Humble
+#include <tf2_ros/buffer.h>
 #include <tf2_ros/static_transform_broadcaster.h>
 #include <tf2_ros/transform_broadcaster.h>
+#include <tf2_ros/transform_listener.h>
 #endif
 
 #include <cmath>
@@ -45,8 +52,10 @@ private:
     void publishOdometry(const MotionFrame &m);  // integrates the robot estimates into a pose
     void addLidarFrame(const LiData &f);  // collects LD06 frames into one revolution
     void publishLaserMount();             // static TF base_link -> laser (needed by SLAM)
+    // For the Isaac Lab model: velocity and heading from the robot's Kalman filter, pose from SLAM
+    void publishModelInputs(const nav_msgs::msg::Odometry &o, double yaw);
 
-    std::string odomFrame_, baseFrame_, lidarFrame_;
+    std::string odomFrame_, baseFrame_, lidarFrame_, mapFrame_;
     bool publishTf_ = true;
     bool haveMotion_ = false;
     uint64_t lastMotionTimeUs_ = 0;
@@ -59,12 +68,18 @@ private:
     rclcpp::Publisher<DiagnosticStatus>::SharedPtr statusPub_, resultPub_, settingsPub_;
     rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr odomPub_;
     rclcpp::Publisher<sensor_msgs::msg::LaserScan>::SharedPtr scanPub_;
+    rclcpp::Publisher<geometry_msgs::msg::TwistStamped>::SharedPtr velocityPub_;
+    rclcpp::Publisher<geometry_msgs::msg::QuaternionStamped>::SharedPtr headingPub_;
+    rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr posePub_;
+    bool haveMapPose_ = true;  // false while there is no TF map -> base_link (logged once per change)
     rclcpp::Subscription<Float32>::SharedPtr moveSub_, rotateSub_;
     rclcpp::Subscription<KeyValue>::SharedPtr configureSub_;
     rclcpp::Service<Trigger>::SharedPtr clearSrv_, cancelSrv_, rebootSrv_, debugSrv_;
     rclcpp::TimerBase::SharedPtr statusTimer_;
     std::unique_ptr<tf2_ros::TransformBroadcaster> tf_;
     std::unique_ptr<tf2_ros::StaticTransformBroadcaster> staticTf_;
+    std::unique_ptr<tf2_ros::Buffer> tfBuffer_;
+    std::unique_ptr<tf2_ros::TransformListener> tfListener_;
     std::unique_ptr<RobotLink> link_;
 };
 
