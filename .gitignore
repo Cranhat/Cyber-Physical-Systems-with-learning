@@ -1,3 +1,4 @@
+.cursor/
 .vscode/
 .vscode/*
 __pycache__/
