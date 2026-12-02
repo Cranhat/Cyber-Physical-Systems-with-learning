@@ -1,0 +1,100 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Robot configurator</title>
+<style>
+  input.changed { font-weight: bold; }
+  input.bad { background: #fcc; }
+</style>
+</head>
+<body>
+<p id="status">...</p>
+<button onclick="load()">Enter debug and load settings</button>
+<table id="settings"></table>
+<p>
+  <button id="send" onclick="send()" disabled>Send changed settings</button>
+  <button onclick="reboot()">Reboot</button>
+</p>
+<pre id="message"></pre>
+
+<script>
+const $ = id => document.getElementById(id);
+let settings = [];
+
+function valid(s, text) {
+  text = text.trim();
+  if (s.type === "int") return /^\d+$/.test(text) && Number(text) <= 4294967295;
+  return text !== "" && Number.isFinite(Number(text)) && Math.abs(Number(text)) <= 3.4e38;
+}
+
+function changed() {
+  return settings.filter(s => s.editable && $("v_" + s.key).value.trim() !== s.value);
+}
+
+function check() {
+  let ok = true;
+  for (const s of settings) {
+    const box = $("v_" + s.key);
+    const bad = !valid(s, box.value);
+    box.className = (bad ? "bad " : "") + (box.value.trim() !== s.value ? "changed" : "");
+    ok = ok && !bad;
+  }
+  $("send").disabled = !ok || changed().length === 0;
+}
+
+function show(list) {
+  settings = list;
+  $("settings").innerHTML = "";
+  for (const s of list) {
+    const row = $("settings").insertRow();
+    row.insertCell().textContent = s.key;
+    const box = document.createElement("input");
+    box.id = "v_" + s.key;
+    box.value = s.value;
+    box.disabled = !s.editable;
+    box.oninput = check;
+    row.insertCell().appendChild(box);
+    row.insertCell().textContent = s.type + (s.editable ? "" : " (key too long, read only)");
+  }
+  check();
+}
+
+async function post(url, body) {
+  $("message").textContent = "...";
+  const r = await fetch(url, {method: "POST", headers: {"Content-Type": "application/json"},
+                              body: JSON.stringify(body ?? {})});
+  const data = await r.json();
+  if (!r.ok) throw new Error(data.detail);
+  $("message").textContent = "";
+  return data;
+}
+
+async function load() {
+  try { show(await post("/api/debug")); $("message").textContent = "robot is in DEBUG, reboot to leave"; }
+  catch (e) { $("message").textContent = e.message; }
+}
+
+async function send() {
+  const changes = Object.fromEntries(changed().map(s => [s.key, $("v_" + s.key).value.trim()]));
+  try { show(await post("/api/configure", changes)); $("message").textContent = "stored, used after reboot"; }
+  catch (e) { $("message").textContent = e.message; }
+}
+
+async function reboot() {
+  if (changed().length && !confirm("Unsent changes will be lost. Reboot?")) return;
+  try { await post("/api/reboot"); show([]); $("message").textContent = "robot is rebooting"; }
+  catch (e) { $("message").textContent = e.message; }
+}
+
+async function status() {
+  try {
+    const s = await (await fetch("/api/status")).json();
+    $("status").textContent = "bridge: " + s.bridge + (s.robot ? ", robot: " + s.robot : "");
+  } catch { $("status").textContent = "configurator not running"; }
+}
+status();
+setInterval(status, 1000);
+</script>
+</body>
+</html>

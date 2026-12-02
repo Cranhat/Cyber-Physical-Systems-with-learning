@@ -1,0 +1,29 @@
+<launch>
+  <!-- ros2 launch robot_bridge robot_bridge.launch.xml [slam:=false] [nav:=true] [rviz:=true] [slam_config:=...] -->
+  <arg name="config" default="$(find-pkg-share robot_bridge)/config/robot_bridge.yaml"/>
+  <arg name="slam" default="true" description="start slam_toolbox (map + map -> odom TF)"/>
+  <arg name="slam_config" default="$(find-pkg-share robot_bridge)/config/slam_toolbox.yaml"/>
+  <arg name="nav" default="false" description="start benny_nav: drives to /goal_pose with the Isaac Lab policy (needs slam)"/>
+  <arg name="nav_config" default="$(find-pkg-share robot_bridge)/config/benny_nav.yaml"/>
+  <arg name="rviz" default="false" description="open RViz2 with the map, scan, odometry and TF"/>
+  <arg name="rviz_config" default="$(find-pkg-share robot_bridge)/config/robot_bridge.rviz"/>
+
+  <node pkg="robot_bridge" exec="robot_bridge_node" name="robot_bridge" output="screen">
+    <param from="$(var config)"/>
+  </node>
+
+  <!-- slam_toolbox's own launch: a plain node on Humble, a lifecycle node configured + activated by it on Jazzy -->
+  <include file="$(find-pkg-share slam_toolbox)/launch/online_async_launch.py" if="$(var slam)">
+    <arg name="slam_params_file" value="$(var slam_config)"/>
+    <arg name="use_sim_time" value="false"/>
+  </include>
+
+  <!-- the policy decides on the SLAM map and the pose on it: without SLAM it would only wait -->
+  <node pkg="robot_bridge" exec="benny_nav_node" name="benny_nav" output="screen" if="$(var nav)">
+    <param from="$(var nav_config)"/>
+  </node>
+
+  <!-- without SLAM there is no map frame: RViz shows everything in odom -->
+  <node pkg="rviz2" exec="rviz2" name="rviz2" output="log" if="$(var rviz)"
+        args="-d $(var rviz_config) -f $(eval &quot;'map' if '$(var slam)' == 'true' else 'odom'&quot;)"/>
+</launch>
