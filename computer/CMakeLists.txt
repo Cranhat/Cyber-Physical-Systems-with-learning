@@ -35,6 +35,7 @@ target_link_libraries(robot_bridge_node
 )
 
 install(TARGETS robot_bridge_node DESTINATION lib/${PROJECT_NAME})
+install(PROGRAMS nav/benny_nav_node.py DESTINATION lib/${PROJECT_NAME} RENAME benny_nav_node)
 install(DIRECTORY launch config DESTINATION share/${PROJECT_NAME})
 
 ament_package()

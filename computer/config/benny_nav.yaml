@@ -1,0 +1,12 @@
+benny_nav:
+  ros__parameters:
+    model_path: ""                   # "" = benny_nav/deploy/models/policy.onnx
+    bridge: /robot_bridge
+    map_frame_id: map                # /goal_pose must be in this frame
+    result_timeout: 30.0             # [s] no ~/result for a sent step -> FAILED (the bridge itself times out after max_move_time + response_margin = 23 s)
+    max_steps: 150                   # decisions per goal (episode limit in training)
+    # 2 x 1 m arena in the map frame. Convention: at start the robot stands at the arena centre facing +x
+    # (the long side), then the map origin is the arena centre.
+    arena_center_x: 0.0              # [m]
+    arena_center_y: 0.0              # [m]
+    arena_yaw_deg: 0.0               # [deg] direction of the long side, counter-clockwise

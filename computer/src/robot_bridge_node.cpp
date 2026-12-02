@@ -87,7 +87,10 @@ void RobotBridgeNode::enqueue(const Command &command)
     std::string error;
     const uint32_t id = link_->enqueue(command, &error);
     if (id == 0)
+    {
         RCLCPP_ERROR(get_logger(), "command rejected: %s", error.c_str());
+        publishRejected(command, error);
+    }
     else
         RCLCPP_INFO(get_logger(), "queued %s", RobotLink::describe({command.type, command.value, id}).c_str());
 }
@@ -103,8 +106,21 @@ rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr RobotBridgeNode::requestServi
             response->message = id != 0 ? "sent as request #" + std::to_string(id) + ", result on ~/result"
                                         : error;
             if (id == 0)
+            {
                 RCLCPP_ERROR(get_logger(), "%s rejected: %s", toString(type), error.c_str());
+                publishRejected({type}, error);
+            }
         });
+}
+
+void RobotBridgeNode::publishRejected(const Command &command, const std::string &error)
+{
+    CommandResult r;
+    r.command = command;
+    r.command.id = 0;  // never queued
+    r.ok = false;
+    r.reason = "rejected: " + error;
+    publishResult(r);
 }
 
 // All robot settings after enter_debug
@@ -188,17 +204,24 @@ void RobotBridgeNode::publishStatus()
 
 void RobotBridgeNode::publishOdometry(const MotionFrame &m)
 {
-    const double yaw = -static_cast<double>(m.heading);
+    // robot heading: since robot boot, clockwise -> ROS counter-clockwise
+    const double robotYaw = -static_cast<double>(m.heading);
     const uint64_t timeUs = m.velocity_time_us;
 
-    if (!haveMotion_ || timeUs < lastMotionTimeUs_)
+    if (!haveMotion_)
     {
-        if (haveMotion_)
-            RCLCPP_WARN(get_logger(), "robot time went back (reboot?) - odometry continues from the last pose");
+        yawOffset_ = -robotYaw;
         haveMotion_ = true;
         lastMotionTimeUs_ = timeUs;
-        lastYaw_ = yaw;
+        lastYaw_ = 0.0;
     }
+    else if (timeUs < lastMotionTimeUs_)
+    {
+        RCLCPP_WARN(get_logger(), "robot time went back (reboot?) - odometry continues from the last pose");
+        yawOffset_ = lastYaw_ - robotYaw;
+        lastMotionTimeUs_ = timeUs;
+    }
+    const double yaw = robotYaw + yawOffset_;
 
     const double dt = static_cast<double>(timeUs - lastMotionTimeUs_) * 1e-6;
     double yawRate = 0.0;
@@ -249,7 +272,7 @@ void RobotBridgeNode::publishModelInputs(const nav_msgs::msg::Odometry &o, doubl
     v.twist = o.twist.twist;
     velocityPub_->publish(v);
 
-    // heading since robot boot, rotation about z in odom, counter-clockwise: yaw = 2 * atan2(z, w) in -pi..pi
+    // heading since the bridge got the first estimate (= odom yaw), rotation about z in odom, counter-clockwise: yaw = 2 * atan2(z, w) in -pi..pi
     const double wrapped = std::atan2(std::sin(yaw), std::cos(yaw));  // w >= 0, so the formula stays in -pi..pi
     geometry_msgs::msg::QuaternionStamped h;
     h.header.stamp = o.header.stamp;

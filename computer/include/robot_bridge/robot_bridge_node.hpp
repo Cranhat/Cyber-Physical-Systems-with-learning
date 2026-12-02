@@ -49,6 +49,7 @@ private:
     void publishSettings(const Settings &settings);
     void publishStatus();
     void publishResult(const CommandResult &r);
+    void publishRejected(const Command &command, const std::string &error);  // result with id 0, level ERROR
     void publishOdometry(const MotionFrame &m);  // integrates the robot estimates into a pose
     void addLidarFrame(const LiData &f);  // collects LD06 frames into one revolution
     void publishLaserMount();             // static TF base_link -> laser (needed by SLAM)
@@ -59,7 +60,8 @@ private:
     bool publishTf_ = true;
     bool haveMotion_ = false;
     uint64_t lastMotionTimeUs_ = 0;
-    double lastYaw_ = 0.0;
+    double lastYaw_ = 0.0;     // odom yaw of the last estimate
+    double yawOffset_ = 0.0;   // odom yaw = robot heading (CCW) + offset: 0 at the first estimate
     double x_ = 0.0, y_ = 0.0;
     sensor_msgs::msg::LaserScan scan_;
     int lastStart_ = -1;

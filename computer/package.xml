@@ -19,6 +19,9 @@
   <depend>tf2_ros</depend>
 
   <exec_depend>ros2launch</exec_depend>
+  <exec_depend>rclpy</exec_depend>            <!-- benny_nav_node (+ pip install onnxruntime) -->
+  <exec_depend>python3-numpy</exec_depend>
+  <exec_depend>visualization_msgs</exec_depend>  <!-- benny_nav_node: arena + goal markers for RViz -->
   <exec_depend>slam_toolbox</exec_depend>
   <exec_depend>nav2_map_server</exec_depend>  <!-- used by slam_toolbox save_map -->
   <exec_depend>rviz2</exec_depend>
