@@ -3,100 +3,50 @@
 #include "freertos/FreeRTOS.h"
 #include <cstdint>
 
-/*
-Constants of robot motion: geometry, straight moves, rotations and motion estimation.
-Duty is PWM duty in x/255, the same scale as PowerMode.
-*/
+// Duty is PWM duty in x/255, the same scale as PowerMode
 namespace config
 {
-    // ---------- Units ----------
-
-    // Multiply degrees by it to get radians
     constexpr float degToRad = 3.14159265f / 180.0f;
 
-    // ---------- Robot ----------
-
-    // Motor numbers in MotorManager (addMotor)
     constexpr int leftMotor = 1;
     constexpr int rightMotor = 2;
 
-    // ---------- Straight moves (MotorManager::moveForDistance) ----------
+    // Straight moves
+    constexpr TickType_t rampStepDelay = pdMS_TO_TICKS(50);
+    constexpr TickType_t moveLoopDelay = 1; // 1 tick = 10 ms
+    constexpr float moveDt = 0.010f;
+    constexpr float minDriveDuty = 100.0f;
+    constexpr float maxMoveTime = 20.0f; // s
 
-    // Soft start of straight moves and rotations: duty ramps from 0 to PowerMode in rampSteps
-    // (ConfigurationReader) steps, one step every rampStepDelay
-    constexpr TickType_t rampStepDelay = pdMS_TO_TICKS(50); // 20 * 50 ms = 1 s
-
-    // Straight move loop runs every tick, so wheel stops close to its target
-    constexpr TickType_t moveLoopDelay = 1; // 1 tick = 10 ms (CONFIG_FREERTOS_HZ = 100)
-    constexpr float moveDt = 0.010f;        // same period in seconds
-
-    // Sync PID and braking gains are in ConfigurationReader (defaultConfig.hh)
-    // Lowest duty at which robot still drives, braking never goes below it so wheels do not stall before target
-    constexpr float minDriveDuty = 100.0f; // tune on the robot
-
-    // Move is stopped when it takes longer, robot is probably stuck
-    constexpr float maxMoveTime = 20.0f; // seconds
-
-    // ---------- Rotations (MotorManager::rotateForAngle) ----------
-
-    // Rotation control loop runs after every estimate, so it is the same as estimation period
-    constexpr float controlDt = 0.020f; // seconds
-
-    // Smaller rotations are not worth starting motors for
+    // Rotations
+    constexpr float controlDt = 0.020f;
     constexpr float minRotation = 0.5f * degToRad;
-
-    // Motors do not move below minRotationDuty, braking and PID output never go below it
-    constexpr float minRotationDuty = 80.0f; // lowest duty at which robot still rotates, tune on the robot
-
-    // In the last degrees heading PID takes over from braking, so overshoot is corrected by turning back
+    constexpr float minRotationDuty = 80.0f;
     constexpr float settleZone = 5.0f * degToRad;
-
-    // Heading PID, rotation braking and wheel balance gains are in ConfigurationReader (defaultConfig.hh)
-
-    // Rotation is finished when heading stays within headingTolerance and turn rate below
-    // settledTurnRate for settledSamplesNeeded loops in a row
     constexpr float headingTolerance = 1.0f * degToRad;
     constexpr float settledTurnRate = 5.0f * degToRad; // rad/s
-    constexpr int settledSamplesNeeded = 5;            // 5 * 20 ms = 0.1 s
-
-    // After motors stop, heading is still tracked while robot comes to rest
-    constexpr int settleSamples = 10; // 10 * 20 ms = 0.2 s
-
-    // Rotation is stopped when it takes longer, robot is probably stuck
-    constexpr float maxRotationTime = 10.0f; // seconds
-
-    // Gyroscope saturates at +-500 deg/s range, rotation log warns when rate gets close to it
+    constexpr int settledSamplesNeeded = 5;
+    constexpr int settleSamples = 10;
+    constexpr float maxRotationTime = 10.0f; // s
     constexpr float gyroSaturationWarning = 450.0f * degToRad;
 
-    // ---------- Motion estimation (MotionEstimator) ----------
-
-    // Estimation task period. Kalman noise below is per step, other period needs retuning
-    constexpr TickType_t estimationDelay = pdMS_TO_TICKS(20); // 50 Hz
-
-    // Estimation task priority is higher than robot requests task (6), so estimates come on time
+    // Motion estimation
+    constexpr TickType_t estimationDelay = pdMS_TO_TICKS(20); // Kalman noise below is per step
     constexpr UBaseType_t estimationTaskPriority = 7;
-    constexpr uint32_t estimationTaskStackSize = 4096; // bytes
+    constexpr uint32_t estimationTaskStackSize = 4096;
+    constexpr float gyroDirection = -1.0f; // heading is clockwise positive
 
-    // Heading is clockwise positive. IMU Z axis points up, so the gyroscope
-    // reads counter-clockwise as positive and is negated (checked on the robot)
-    constexpr float gyroDirection = -1.0f;
-
-    // Heading Kalman filter noise: q – process noise per step, r – measurement noise, p – initial variance
-    constexpr float q_angle = 0.000001f; // gyroscope integration per step (rad²)
-    constexpr float q_gyroBias = 0.0f;   // bias not learned while moving
-    constexpr float r_angle = 0.25f;     // encoder heading, wheel slip and diameter mismatch (rad²)
-    constexpr float p_gyroBias = 0.0f;   // bias learned while robot stands still, not by the filter
-
-    // Weight of one gyroscope sample in running average of gyroscope bias while robot stands still
+    constexpr float q_angle = 0.000001f;
+    constexpr float q_gyroBias = 0.0f;
+    constexpr float r_angle = 0.25f;
+    constexpr float p_gyroBias = 0.0f;
     constexpr float gyroBiasAveraging = 0.1f;
 
-    // Velocity Kalman filter noise: q – process noise per step, r – measurement noise, p – initial variance
-    constexpr float q_velocity = 0.0001f;    // accelerometer integration and vibration per step (m/s)²
-    constexpr float q_accelBias = 0.000001f; // accelerometer bias drift per step
-    constexpr float r_velocity = 0.0004f;    // encoder velocity (m/s)²
-    constexpr float p_accelBias = 0.01f;     // initial accelerometer bias variance, tilt (m/s²)²
+    constexpr float q_velocity = 0.0001f;
+    constexpr float q_accelBias = 0.000001f;
+    constexpr float r_velocity = 0.0004f;
+    constexpr float p_accelBias = 0.01f;
 
-    // Packet types of frames sent to computer
     constexpr uint8_t velocityPacketType = 0x56;
     constexpr uint8_t anglePacketType = 0x41;
 }

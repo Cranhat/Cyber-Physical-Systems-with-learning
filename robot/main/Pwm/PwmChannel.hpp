@@ -7,16 +7,13 @@
 class PwmChannel
 {
 public:
-    PwmChannel(gpio_num_t portNumber, uint8_t duty);
+    PwmChannel(gpio_num_t portNumber, ledc_timer_t timer, uint8_t duty);
     ~PwmChannel();
 
     void changeDuty(uint8_t duty);
-    void changeFrequency(uint32_t frequency);
 
     ledc_channel_t reserveNextChannel();
 
 private:
     ledc_channel_t channel;
-    uint8_t duty;
-    uint32_t frequency;
 };

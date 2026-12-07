@@ -50,5 +50,5 @@ void Led::changeDuty(uint32_t duty)
 
 void Led::changeFrequency(uint32_t frequency)
 {
-    pwm[portNumber].changeFrequency(frequency);
+    pwm.changeFrequency(frequency);
 }

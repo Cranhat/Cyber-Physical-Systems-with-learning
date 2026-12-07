@@ -4,8 +4,7 @@
 
 /*
 PID controller with constant gains and fixed loop period.
-Output and integral part are both limited to [-maxOutput, maxOutput].
-Create a new one for every move, so state from previous move is not carried over.
+Output and integral are limited to [-maxOutput, maxOutput]. Create a new one for every move.
 */
 class Pid
 {

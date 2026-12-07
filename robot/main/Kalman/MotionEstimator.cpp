@@ -90,7 +90,6 @@ void MotionEstimator::run()
         accelerometer.readMotion(gyroZ, accelForward);
         const float gyroRate = gyroDirection * gyroZ;
 
-        // Real time since previous update, task can be late when other tasks run
         const int64_t now = esp_timer_get_time();
         const float dt = static_cast<float>(now - previousTimeUs) / 1000000.0f;
         previousTimeUs = now;
@@ -105,25 +104,20 @@ void MotionEstimator::run()
         const Motion currentMotion = motion.load();
         if (currentMotion == Motion::still)
         {
-            // True turn rate is 0, so gyroscope reads only its bias.
-            // Encoder heading follows estimate, so wheel slip of previous moves does not pull heading
             const float gyroBias = headingFilter.getSensorBias();
             headingFilter.setSensorBias(gyroBias + gyroBiasAveraging * (gyroRate - gyroBias));
             encoderHeading = headingFilter.getEstimate();
         }
         else if (previousMotion == Motion::still)
         {
-            // New move: heading continues, velocity starts from 0
             headingFilter.reset(headingFilter.getEstimate());
             velocityFilter.reset();
         }
         previousMotion = currentMotion;
 
-        // Clockwise: left wheel forward (+), right wheel backward (-)
         encoderHeading += (leftDistance - rightDistance) / wheelTrack;
         headingFilter.update(gyroRate, encoderHeading, dt);
 
-        // While rotating velocity follows only encoders
         const float accel = currentMotion == Motion::rotating ? velocityFilter.getSensorBias() : accelForward;
         velocityFilter.update(accel, (leftDistance + rightDistance) / 2.0f / dt, dt);
 

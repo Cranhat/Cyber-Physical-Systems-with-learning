@@ -7,7 +7,7 @@
 #include <atomic>
 
 /*
-Class having two channels connected to encoders, counts pulses in interrupts.
+Counts pulses of two encoder channels in interrupts.
 */
 class Encoder
 {
@@ -27,7 +27,7 @@ public:
 
 public:
     const uint8_t encoderNumber;
-    const uint16_t ppr; // pulses per revolution
+    const uint16_t ppr;
     const gpio_num_t channelA;
     const gpio_num_t channelB;
     const float wheelRadius;

@@ -12,9 +12,8 @@
 #include <vector>
 
 /*
-TCP sender, receiver
+TCP sender and receiver.
 */
-
 class DataExchanger
 {
 public:
@@ -26,7 +25,6 @@ public:
     int createSocketAndConnect();
     void startTcpClient();
     void appendToSending(std::function<int()> method, uint8_t *bufferPointer);
-    // Packet starts with header, bytes before it are skipped
     void appendToReceiving(std::function<void()> method, uint8_t *bufferPointer, std::size_t bufferSize, uint8_t header);
     void sendData(std::function<int()> method, uint8_t *bufferPointer);
     bool receiveData();

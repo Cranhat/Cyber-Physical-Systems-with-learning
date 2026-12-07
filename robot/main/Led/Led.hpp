@@ -4,9 +4,8 @@
 #include "Pwm/Pwm.hpp"
 
 /*
-Controls single LED with PWM. Allows duty and frequency changes;
+Controls single LED with PWM, allows duty and frequency changes.
 */
-
 class Led
 {
 public:

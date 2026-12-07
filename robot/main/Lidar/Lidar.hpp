@@ -3,15 +3,9 @@
 #include "Uart/Uart.hpp"
 #include <cstdint>
 
-
 /*
-Class to get data from LiDAR sensor, and convert it
-into packages that can be sent further.
+Gets data from LiDAR sensor and converts it into packets sent further.
 */
-
-// The frames are already constructed so do we really
-// need this structs or just blindly transmit them to PC?
-
 class Lidar
 {
 public:

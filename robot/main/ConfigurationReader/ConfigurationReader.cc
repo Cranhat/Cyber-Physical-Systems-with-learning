@@ -6,7 +6,6 @@
 
 static const char *TAG = "ConfigurationReader";
 
-
 ConfigurationReader::ConfigurationReader()
     : config(defaultConfig)
 {
@@ -14,7 +13,13 @@ ConfigurationReader::ConfigurationReader()
 
 uint32_t ConfigurationReader::get(const std::string key)
 {
-    return config[key];
+    const auto entry = config.find(key);
+    if (entry == config.end())
+    {
+        ESP_LOGE(TAG, "Unknown key '%s', returning 0", key.c_str());
+        return 0;
+    }
+    return entry->second;
 }
 
 esp_err_t ConfigurationReader::set(const std::string &key, uint32_t value)
@@ -113,6 +118,13 @@ esp_err_t ConfigurationReader::readConfig()
     {
         nvs_entry_info_t info;
         nvs_entry_info(it, &info);
+
+        if (config.find(info.key) == config.end())
+        {
+            ESP_LOGW(TAG, "Ignoring unknown stored key '%s'", info.key);
+            res = nvs_entry_next(&it);
+            continue;
+        }
 
         uint32_t value = 0;
         err = nvs_get_u32(handle, info.key, &value);

@@ -179,7 +179,6 @@ void DataExchanger::startTcpClient()
         while (true)
         {
             ESP_LOGD(TAG, "waiting");
-            // vTaskDelay(pdMS_TO_TICKS(2000));
             for (std::size_t i = 0; i < sendingVector.size(); i++)
             {
                 sendData(sendingVector[i].first, sendingVector[i].second);
@@ -212,12 +211,10 @@ void DataExchanger::sendData(std::function<int()> method, uint8_t *bufferPointer
     {
         ESP_LOGE(TAG, "Length < 0");
         abort();
-        // throw
     }
     else if (length == 0)
     {
         ESP_LOGD(TAG, "No data to send");
-        // no data to send
     }
     else
     {
@@ -225,7 +222,6 @@ void DataExchanger::sendData(std::function<int()> method, uint8_t *bufferPointer
         if (sent < 0)
         {
             ESP_LOGE(TAG, "Send failed: errno %d", errno);
-            // throw
         }
         else
         {
@@ -238,7 +234,6 @@ bool DataExchanger::receiveData()
 {
     for (auto &entry : receivingVector)
     {
-        // Reads until no data is left, header is read alone so bytes before it can be skipped
         while (true)
         {
             const std::size_t wantedBytes = entry.bytesReceived == 0 ? 1 : entry.bufferSize - entry.bytesReceived;
@@ -259,7 +254,6 @@ bool DataExchanger::receiveData()
                 break;
             }
 
-            // Not a header, so packet start was lost, byte is skipped
             if (entry.bytesReceived == 0 && entry.bufferPointer[0] != entry.header)
             {
                 continue;

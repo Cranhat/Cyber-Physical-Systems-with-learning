@@ -17,7 +17,7 @@ namespace
     constexpr int gyroscopeCalibrationSamples = 300;
     constexpr TickType_t gyroscopeCalibrationDelayTicks = pdMS_TO_TICKS(5);
     constexpr int gyroscopeZIndex = 4;
-    constexpr float gyroscopeLsbPerDps = 65.6f; // range +-500 deg/s
+    constexpr float gyroscopeLsbPerDps = 65.6f;
     constexpr float degToRad = 3.14159265f / 180.0f;
 
     // Accelerometer axis pointing to robot front: 0 - x, 1 - y.
@@ -25,7 +25,7 @@ namespace
     constexpr int accelerationForwardAxis = 0;
     constexpr float accelerationForwardSign = 1.0f;
     constexpr int accelerationForwardIndex = 6 + accelerationForwardAxis * 2;
-    constexpr float accelerationLsbPerMps2 = 16384.0f / 9.81f; // default range +-2 g
+    constexpr float accelerationLsbPerMps2 = 16384.0f / 9.81f;
 
     int16_t readInt16(const uint8_t *buffer, int index)
     {
@@ -61,10 +61,9 @@ void Accelerometer::calibrate()
         vTaskDelay(pdMS_TO_TICKS(200));
     }
 
-    uint8_t gyroscopeRange[2] = {0x43, 0x02}; // +-500 deg/s
+    uint8_t gyroscopeRange[2] = {0x43, 0x02};
     i2c.transmit(slave, gyroscopeRange[0], gyroscopeRange, 2);
 
-    // Read back, wrong range would make every angle wrong by a constant factor
     uint8_t gyroscopeRangeRead = 0xFF;
     i2c.transmitReceive(slave, gyroscopeRange[0], &gyroscopeRangeRead, 1);
     ESP_LOGI(TAG, "Gyroscope range register: 0x%02X (expected 0x%02X)", gyroscopeRangeRead, gyroscopeRange[1]);
@@ -91,7 +90,6 @@ void Accelerometer::calibrateGyroscopeOffset()
         {
             offsetSum[axis] += readInt16(receiveBuffer, axis * 2);
         }
-        // Robot stands still, so forward acceleration is only sensor offset and tilt
         accelerationForwardSum += readInt16(receiveBuffer, accelerationForwardIndex);
 
         vTaskDelay(gyroscopeCalibrationDelayTicks);

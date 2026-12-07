@@ -11,7 +11,7 @@ enum Direction
     reverse
 };
 
-enum PowerMode // represented in x/255 %
+enum PowerMode
 {
     ultraSlow = 100,
     slow = 150,
@@ -22,9 +22,7 @@ enum PowerMode // represented in x/255 %
 };
 
 /*
-Class providing usage of single motor via PWM. Should calculate
-ticks needed based on wheel diameter and allow to move by certain distance.
-
+Drives single motor via PWM.
 */
 class Motor
 {

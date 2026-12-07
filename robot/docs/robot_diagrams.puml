@@ -1,0 +1,264 @@
+' =====================================================================
+'  Schematy PlantUML oprogramowania robota (ESP32-S3, FreeRTOS)
+'  Każdy blok @startuml ... @enduml to osobny diagram (Alt+D – podgląd).
+' =====================================================================
+
+
+' ---------------------------------------------------------------------
+' 1. Maszyna stanów
+' ---------------------------------------------------------------------
+@startuml 01_maszyna_stanow
+skinparam defaultFontSize 15
+skinparam shadowing false
+skinparam ArrowFontSize 13
+skinparam StateBorderThickness 1.5
+hide empty description
+title Maszyna stanów robota
+
+[*] -down-> Calibrating : włączenie zasilania
+Calibrating -down-> Ready : start obsługi żądań
+Ready -down-> Processing : żądanie move / rotate
+Processing -up-> Ready : kolejka pusta\nlub cancel
+Processing -down-> Debug : enterDebug
+Ready -down-> Debug : enterDebug
+Debug -down-> [*] : reboot
+
+note right of Processing
+  Kolejne żądania z kolejki
+  wykonywane jedno po drugim.
+end note
+
+note right of Debug
+  Ruch zablokowany,
+  dozwolone tylko configure.
+  Wyjście wyłącznie przez reboot.
+end note
+
+note "reboot z dowolnego stanu\n→ restart po 1 s\n→ ponownie Calibrating" as N1
+@enduml
+
+
+' ---------------------------------------------------------------------
+' 2. Główna pętla w stanie operacyjnym
+' ---------------------------------------------------------------------
+@startuml 02_glowna_petla
+skinparam defaultFontSize 15
+skinparam shadowing false
+title Główna pętla robota
+
+start
+:Inicjalizacja czujników i silników;
+:Połączenie z Wi-Fi;
+:Odczyt konfiguracji z NVS;
+:Kalibracja żyroskopu (5 s w spoczynku);
+fork
+  #LightBlue:**Komunikacja**
+  co 50 ms;
+  repeat
+    :Wyślij dane czujników i status;
+    :Odbierz żądania z komputera;
+  repeat while ()
+fork again
+  #LightGreen:**Wykonywanie żądań**;
+  repeat
+    :Czekaj na żądanie w kolejce;
+    :Wykonaj ruch / obrót;
+    :Zakolejkuj odpowiedź;
+  repeat while ()
+fork again
+  #Khaki:**Estymacja ruchu**
+  co 20 ms;
+  repeat
+    :Odczyt IMU i enkoderów;
+    :Filtr Kalmana:
+    kurs i prędkość;
+  repeat while ()
+end fork
+detach
+@enduml
+
+
+' ---------------------------------------------------------------------
+' 3. Pierwotne połączenie z Wi-Fi
+' ---------------------------------------------------------------------
+@startuml 03_polaczenie_wifi
+skinparam defaultFontSize 15
+skinparam shadowing false
+title Pierwotne połączenie z Wi-Fi
+
+start
+:Inicjalizacja NVS i stosu sieciowego;
+:Konfiguracja trybu STA
+(SSID i hasło z pliku .env);
+:Start Wi-Fi i próba połączenia;
+note right
+  Każde rozłączenie
+  → automatyczne ponowienie
+end note
+if (Otrzymano adres IP\nw ciągu 15 s?) then (tak)
+  :Połączono;
+else (nie)
+  :Ostrzeżenie w logu
+  (ponawianie w tle);
+endif
+:Kontynuacja startu robota;
+stop
+@enduml
+
+
+' ---------------------------------------------------------------------
+' 4. Tryb debugowania
+' ---------------------------------------------------------------------
+@startuml 04_tryb_debug
+skinparam defaultFontSize 15
+skinparam shadowing false
+skinparam ParticipantPadding 30
+title Tryb debugowania
+hide footbox
+
+participant Komputer
+participant Robot
+database NVS
+
+Komputer -> Robot : enterDebug
+activate Robot
+Robot -> Robot : przerwij ruch,\nwyczyść kolejkę
+Robot --> Komputer : SETTING (wszystkie parametry)
+Robot --> Komputer : RESPONSE ok
+deactivate Robot
+
+Komputer -> Robot : configure (klucz, wartość)
+Robot -> NVS : zapisz
+Robot --> Komputer : RESPONSE ok / failed
+
+Komputer -> Robot : move / rotate
+Robot --> Komputer : RESPONSE failed
+
+Komputer -> Robot : reboot
+Robot --> Komputer : RESPONSE ok
+Robot -> Robot : restart po 1 s
+
+note over Robot, NVS
+  Nowe wartości obowiązują po restarcie.
+end note
+@enduml
+
+
+' ---------------------------------------------------------------------
+' 5. Wymiana informacji z komputerem
+' ---------------------------------------------------------------------
+@startuml 05_wymiana_danych
+skinparam defaultFontSize 15
+skinparam shadowing false
+skinparam ParticipantPadding 40
+title Wymiana informacji z komputerem (TCP)
+hide footbox
+
+participant "Robot\n(klient)" as Robot
+participant "Komputer\n(serwer)" as PC
+
+Robot -> PC : połączenie TCP
+note right of Robot: przy błędzie ponowienie co 100 ms
+
+loop co 50 ms
+  Robot -> PC : dane LIDAR
+  Robot -> PC : prędkość i kurs (Kalman)
+  Robot -> PC : status: STATE, RESPONSE
+  PC -> Robot : REQUEST (move, rotate, cancel...)
+end
+
+legend bottom
+  REQUEST 0x51 · RESPONSE 0x52 · STATE 0x53
+  SETTING 0x55 · prędkość 0x56 · kurs 0x41
+endlegend
+@enduml
+
+
+' ---------------------------------------------------------------------
+' 6. Jazda naprzód
+' ---------------------------------------------------------------------
+@startuml 06_jazda_naprzod
+skinparam defaultFontSize 15
+skinparam shadowing false
+title Jazda naprzód
+
+start
+:Wyznacz docelową pozycję kół
+(odległość → impulsy enkodera);
+while (Koła u celu, cancel\nlub upłynęło 20 s?) is (nie)
+  :Moc = min(rozbieg, hamowanie przed celem);
+  :PID synchronizacji kół
+  (jazda na wprost);
+  :Ustaw PWM silników;
+  :Czekaj 10 ms;
+endwhile (tak)
+:Zatrzymaj silniki;
+:Odczekaj 200 ms na zatrzymanie;
+stop
+@enduml
+
+
+' ---------------------------------------------------------------------
+' 7. Obrót
+' ---------------------------------------------------------------------
+@startuml 07_obrot
+skinparam defaultFontSize 15
+skinparam shadowing false
+title Obrót w miejscu
+
+start
+:Docelowy kurs += kąt;
+while (Kurs ustalony (±1°), cancel\nlub upłynęło 10 s?) is (nie)
+  :Odczytaj kurs z filtra Kalmana;
+  if (Błąd < 5°?) then (tak)
+    :PID kursu
+    (korekta przeregulowania);
+  else (nie)
+    :Rozbieg / hamowanie;
+  endif
+  :Koła w przeciwnych kierunkach;
+  :Czekaj 20 ms;
+endwhile (tak)
+:Zatrzymaj silniki;
+stop
+@enduml
+
+
+' ---------------------------------------------------------------------
+' 8. Zapis i odczyt konfiguracji (NVS)
+' ---------------------------------------------------------------------
+@startuml 08a_odczyt_konfiguracji
+skinparam defaultFontSize 15
+skinparam shadowing false
+title Odczyt konfiguracji z NVS (start robota)
+
+start
+:Wczytaj wartości domyślne;
+if (Konfiguracja w NVS?) then (tak)
+  :Nadpisz wartości
+  zapisanymi w NVS;
+else (nie)
+  :Zapisz wartości
+  domyślne do NVS;
+endif
+:Komponenty pobierają parametry;
+stop
+@enduml
+
+
+@startuml 08b_zapis_konfiguracji
+skinparam defaultFontSize 15
+skinparam shadowing false
+title Zapis konfiguracji do NVS (tryb Debug)
+
+start
+:Żądanie configure (klucz, wartość);
+if (Klucz istnieje?) then (tak)
+  :Zapis do NVS;
+  note left: Nowa wartość\nobowiązuje po restarcie
+  :RESPONSE ok;
+else (nie)
+  :RESPONSE failed;
+endif
+stop
+@enduml
