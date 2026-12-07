@@ -154,7 +154,7 @@ try {
     Write-Host "   SLAM: slam_toolbox publishes /map and TF map -> odom; save it with: computer\scripts\ros.cmd save_map room"
     $nav = if ($Action -eq "nav") { "true" } else { "false" }
     if ($nav -eq "true") {
-        Write-Host "   NAV: put the robot at the arena centre facing its long side (+x), then: computer\scripts\ros.cmd goal 0.6 0.2"
+        Write-Host "   NAV: put the robot at the centre of the 2 x 2 m arena (it faces the arena +x), then: computer\scripts\ros.cmd goal 0.6 0.2"
     }
     docker exec @tty $container bash -c "$ros && ros2 launch robot_bridge robot_bridge.launch.xml nav:=$nav"
 } finally {

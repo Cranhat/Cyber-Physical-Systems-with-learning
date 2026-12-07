@@ -96,7 +96,7 @@ if [ "${1:-start}" = nav ]; then
     # the Isaac Lab policy module: benny_nav/ in the repository root
     export BENNY_NAV_ROOT="$(cd "$computer/.." && pwd)"
     python3 -c "import numpy, onnxruntime" 2> /dev/null || { echo "FAIL  needs: pip install onnxruntime"; exit 1; }
-    echo "   NAV: put the robot at the arena centre facing its long side (+x), then: $0 goal 0.6 0.2"
+    echo "   NAV: put the robot at the centre of the 2 x 2 m arena (it faces the arena +x), then: $0 goal 0.6 0.2"
 fi
 if ! ros2 pkg prefix slam_toolbox > /dev/null 2>&1; then
     echo "FAIL  slam_toolbox not installed: sudo apt install ros-$distro-slam-toolbox ros-$distro-nav2-map-server"

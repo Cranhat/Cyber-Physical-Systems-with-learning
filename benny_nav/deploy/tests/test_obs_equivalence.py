@@ -43,7 +43,14 @@ def _random_grids(rng: np.random.Generator, count: int) -> np.ndarray:
     return grids
 
 
-def _compare(grids, poses, goals, vels, headings, prevs, device="cpu"):
+def _hist_rows(rng: np.random.Generator, m: int) -> np.ndarray:
+    """(m, 2) executed previous actions (rotation [deg], move [m]); some all-zero (first decision of a goal)."""
+    h = np.stack([rng.uniform(-C.ROTATE_MAX_DEG, C.ROTATE_MAX_DEG, m), rng.uniform(0.0, C.MOVE_MAX_M, m)], -1)
+    h[rng.random(m) < 0.2] = 0.0
+    return h
+
+
+def _compare(grids, poses, goals, vels, headings, hists, device="cpu"):
     from benny_nav.obs_torch import VirtualLidar, build_observation
 
     lidar = VirtualLidar(device)
@@ -54,13 +61,13 @@ def _compare(grids, poses, goals, vels, headings, prevs, device="cpu"):
         torch.as_tensor(goals, dtype=torch.float32, device=device),
         torch.as_tensor(vels, dtype=torch.float32, device=device),
         torch.as_tensor(headings, dtype=torch.float32, device=device),
-        torch.as_tensor(prevs, dtype=torch.long, device=device),
+        torch.as_tensor(hists, dtype=torch.float32, device=device),
     ).cpu().numpy()
     obs_n = np.stack(
         [
             obs_numpy.build_observation(
                 grids[k], tuple(poses[k]), tuple(goals[k]), tuple(vels[k]), float(headings[k]),
-                None if prevs[k] < 0 else int(prevs[k]),
+                (float(hists[k][0]), float(hists[k][1])),
             )
             for k in range(len(grids))
         ]
@@ -79,7 +86,7 @@ def _check(obs_t: np.ndarray, obs_n: np.ndarray, label: str) -> None:
     # ray-marching step (0.02 m = 0.008 normalised). Anything beyond that is a real mismatch.
     assert ray_diff.max() <= C.RAY_STEP / C.RAY_D_MAX + 1e-6, "virtual LiDAR mismatch larger than one ray step"
     assert exact > 0.999, "too many virtual LiDAR rays differ"
-    assert rest_diff.max() < 1e-4, "goal / heading / velocity / prev-action features differ"
+    assert rest_diff.max() < 1e-4, "goal / heading / velocity / previous-action features differ"
 
 
 def test_random_grids_cpu():
@@ -90,14 +97,16 @@ def test_random_grids_cpu():
     rng = np.random.default_rng(0)
     m = 400
     grids = _random_grids(rng, m)
-    poses = np.stack([rng.uniform(-1.05, 1.05, m), rng.uniform(-0.55, 0.55, m), rng.uniform(-math.pi, math.pi, m)], -1)
-    goals = np.stack([rng.uniform(-1.0, 1.0, m), rng.uniform(-0.5, 0.5, m)], -1)
+    hx, hy = C.ARENA_SIZE_X / 2, C.ARENA_SIZE_Y / 2
+    poses = np.stack([rng.uniform(-hx - 0.05, hx + 0.05, m), rng.uniform(-hy - 0.05, hy + 0.05, m),
+                      rng.uniform(-math.pi, math.pi, m)], -1)
+    goals = np.stack([rng.uniform(-hx, hx, m), rng.uniform(-hy, hy, m)], -1)
     vels = rng.normal(0.0, 0.1, (m, 2))
     headings = poses[:, 2] + rng.normal(0.0, 0.02, m)
-    prevs = rng.integers(-1, 3, m)
-    _check(*_compare(grids, poses, goals, vels, headings, prevs, "cpu"), "random/cpu")
+    hists = _hist_rows(rng, m)
+    _check(*_compare(grids, poses, goals, vels, headings, hists, "cpu"), "random/cpu")
     if torch.cuda.is_available():
-        _check(*_compare(grids, poses, goals, vels, headings, prevs, "cuda"), "random/cuda")
+        _check(*_compare(grids, poses, goals, vels, headings, hists, "cuda"), "random/cuda")
 
 
 def test_slam_grids():
@@ -106,27 +115,63 @@ def test_slam_grids():
         import pytest
 
         pytest.skip("torch not installed")
-    from benny_nav.sim_slam import SlamGridSim
+    from benny_nav.sim_slam import Obstacles, SlamGridSim
 
     torch.manual_seed(0)
     dev = "cuda" if torch.cuda.is_available() else "cpu"
     m = 64
     slam = SlamGridSim(m, dev)
-    box_c = torch.stack([torch.rand(m, 3, device=dev) * 1.6 - 0.8, torch.rand(m, 3, device=dev) * 0.6 - 0.3], -1)
-    box_h = torch.full((m, 3, 2), 0.07, device=dev)
-    box_yaw = torch.rand(m, 3, device=dev) * 3.0
-    active = torch.rand(m, 3, device=dev) < 0.7
+
+    def rand_xy(k):
+        return torch.stack([torch.rand(m, k, device=dev) * 1.6 - 0.8, torch.rand(m, k, device=dev) * 1.6 - 0.8], -1)
+
+    # boxes incl. a thin "book" (0.03 m) and a wall, plus cylinders
+    box_h = torch.tensor([[0.07, 0.07], [0.015, 0.125], [0.02, 0.30]], device=dev).expand(m, 3, 2)
+    obs = Obstacles(rand_xy(3), box_h, torch.rand(m, 3, device=dev) * 3.0, torch.rand(m, 3, device=dev) < 0.7,
+                    rand_xy(2), torch.tensor([0.05, 0.08], device=dev).expand(m, 2),
+                    torch.rand(m, 2, device=dev) < 0.7)
     ids = torch.arange(m, device=dev)
     for _ in range(3):
-        pose = torch.stack([torch.rand(m, device=dev) * 1.6 - 0.8, torch.rand(m, device=dev) * 0.6 - 0.3,
+        pose = torch.stack([torch.rand(m, device=dev) * 1.6 - 0.8, torch.rand(m, device=dev) * 1.6 - 0.8,
                             torch.rand(m, device=dev) * 6.0 - 3.0], -1)
-        slam.integrate_scan(ids, pose, pose + 0.01 * torch.randn_like(pose), box_c, box_h, box_yaw, active,
+        slam.integrate_scan(ids, pose, pose + 0.01 * torch.randn_like(pose), obs,
                             torch.ones(m, dtype=torch.bool, device=dev))
     grids = slam.grid.cpu().numpy()
     rng = np.random.default_rng(1)
-    poses = np.stack([rng.uniform(-0.9, 0.9, m), rng.uniform(-0.4, 0.4, m), rng.uniform(-math.pi, math.pi, m)], -1)
-    goals = np.stack([rng.uniform(-1.0, 1.0, m), rng.uniform(-0.5, 0.5, m)], -1)
-    _check(*_compare(grids, poses, goals, np.zeros((m, 2)), poses[:, 2], rng.integers(-1, 3, m), dev), "slam")
+    poses = np.stack([rng.uniform(-0.9, 0.9, m), rng.uniform(-0.9, 0.9, m), rng.uniform(-math.pi, math.pi, m)], -1)
+    goals = np.stack([rng.uniform(-1.0, 1.0, m), rng.uniform(-1.0, 1.0, m)], -1)
+    _check(*_compare(grids, poses, goals, np.zeros((m, 2)), poses[:, 2], _hist_rows(rng, m), dev), "slam")
+
+
+def test_inflation_closes_diagonal_gaps():
+    """A 1-cell diagonal line (a thin book at 45 deg) lets rays slip between its corner-touching cells; after the
+    inflation no ray crosses it; obstacles outside the arena are not inflated into it; torch == numpy."""
+    g = np.zeros((C.GRID_H, C.GRID_W), dtype=np.int8)
+    i0, j0 = C.GRID_H // 2 - 4, C.GRID_W // 2 - 4
+    for k in range(9):
+        g[i0 + k, j0 + k] = C.CELL_OCCUPIED  # diagonal line through the arena centre, 45 deg
+    g[0, 10] = C.CELL_OCCUPIED  # outside the arena (margin row)
+    spec = obs_numpy.DEFAULT_SPEC
+    raw = obs_numpy.apply_arena_mask(g, spec)
+    infl = obs_numpy.policy_grid(g, spec)
+    assert not spec.outside[2, 10] and infl[2, 10] < C.OCC_THRESHOLD, "obstacle outside the arena inflated inward"
+    assert infl[i0 + 1, j0] >= C.OCC_THRESHOLD and infl[i0, j0 + 1] >= C.OCC_THRESHOLD, "line not inflated"
+    # from the upper-left side, rays crossing the line at ~45 deg (bearing -45 deg): raw grid leaks, inflated does not
+    cx = C.GRID_ORIGIN_X + (j0 + 4.5) * C.GRID_RES
+    cy = C.GRID_ORIGIN_Y + (i0 + 4.5) * C.GRID_RES
+    hits_raw, hits_inf = [], []
+    for off in np.linspace(-0.12, 0.12, 25):
+        x, y = cx - 0.15 + off, cy + 0.15 + off  # 0.21 m from the line, shifted along it
+        yaw = -math.pi / 4  # facing the line perpendicularly
+        hits_raw.append(obs_numpy.virtual_lidar(raw, x, y, yaw, spec)[0] * C.RAY_D_MAX)
+        hits_inf.append(obs_numpy.virtual_lidar(infl, x, y, yaw, spec)[0] * C.RAY_D_MAX)
+    assert max(hits_inf) < 0.25, f"inflated line leaks (max range {max(hits_inf):.2f} m)"
+    assert np.mean(hits_inf) < np.mean(hits_raw), "inflation should bring the line closer"
+    if torch is not None:
+        from benny_nav.obs_torch import VirtualLidar
+
+        t = VirtualLidar("cpu").policy_grid(torch.as_tensor(g).unsqueeze(0))[0].numpy()
+        assert np.array_equal(t, infl), "torch / numpy inflation differ"
 
 
 def test_resample_identity():
@@ -164,4 +209,5 @@ if __name__ == "__main__":
     test_resample_identity()
     test_random_grids_cpu()
     test_slam_grids()
+    test_inflation_closes_diagonal_gaps()
     print("ALL OK")

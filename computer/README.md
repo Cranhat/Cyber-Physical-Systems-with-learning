@@ -74,7 +74,8 @@ Launch uruchamia razem z mostem gotowy `slam_toolbox` w trybie *online async map
   **Ustaw `laser_yaw`**, jeśli 0° lidaru LD06 nie patrzy do przodu robota, inaczej mapa rozjeżdża się przy obrotach.
   `publish_tf: false` wyłącza oba TF (np. gdy publikuje je inny węzeł).
 * slam_toolbox publikuje `/map`, `/map_metadata` i TF `map → odom`; pozycja robota na mapie to TF `map → base_link`.
-* Robot jeździ krótkimi komendami, więc nowy skan trafia do mapy już po 0,1 m / 10° (`minimum_travel_distance/heading`).
+* Robot jeździ krótkimi komendami, więc nowy skan trafia do mapy już po 0,1 m / 10° (`minimum_travel_distance/heading`),
+  a mapa jest publikowana co 0,5 s (`map_update_interval`).
 * `save_map NAZWA` zapisuje `maps/NAZWA.pgm + .yaml` (mapa w formacie nav2) i `maps/NAZWA.posegraph + .data`
   (graf slam_toolbox; żeby kontynuować mapowanie, ustaw `map_file_name` w `config/slam_toolbox.yaml`).
 
@@ -103,13 +104,17 @@ Model powinien wysyłać następny ruch po wyniku poprzedniego na `~/result`, bo
 `ros.cmd nav` (launch `nav:=true`). Skrypty ustawiają `BENNY_NAV_ROOT` na katalog główny repozytorium, skąd węzeł
 importuje moduł; potrzebuje `numpy` i `onnxruntime` (są w obrazie Dockera).
 
-* Jedna decyzja na zakończony krok: po wyniku `OK` węzeł czeka na `/map` i `pose` nowsze niż ten wynik
-  (robot stoi, mapa ma już skan po ruchu), woła model i wysyła kolejny krok.
+* Decyzja = obrót o dowolny kąt (±180°), a potem jazda o dowolną odległość (0–0,5 m). Węzeł wysyła `rotate`,
+  po wyniku od razu `move`, a po jego wyniku czeka na `pose` i `/scan` nowsze niż ten wynik (skan najwyżej
+  `scan_wait_timeout` = 0,5 s) i decyduje dalej. Na mapę nie czeka: bierze ostatnią `/map` i dorysowuje do niej
+  punkty ostatniego skanu (TF `map → laser`), więc nowa przeszkoda jest widoczna od razu.
+* Filtr bezpieczeństwa w module skraca jazdę, która za bardzo zbliżyłaby robota do przeszkody
+  (w logu: `safety filter shortened the move ...`); 12 decyzji z rzędu bez jazdy kończy nawigację (`stuck`).
 * Koniec: `DONE` (robot bliżej celu niż 0,15 m), `FAILED` (wynik `ERROR`, w tym `cancel`; brak wyniku przez
   `result_timeout`; robot poza areną; ponad `max_steps` kroków), `STOPPED` (serwis `/benny_nav/stop`).
   Stan na `/benny_nav/status` (`ros.cmd echo nav`).
-* **Arena 2 × 1 m istnieje tylko w mapie.** Przy starcie (`ros.cmd nav`) robot musi stać na środku areny, przodem
-  wzdłuż dłuższego boku: wtedy środek areny to `(0, 0)` mapy, a arena to `x ∈ [-1, 1]`, `y ∈ [-0,5, 0,5]`.
+* **Arena 2 × 2 m istnieje tylko w mapie.** Przy starcie (`ros.cmd nav`) robot musi stać na środku areny, przodem
+  wzdłuż osi +x areny: wtedy środek areny to `(0, 0)` mapy, a arena to `x ∈ [-1, 1]`, `y ∈ [-1, 1]`.
   Inne ustawienie: `arena_center_x/y`, `arena_yaw_deg` w [config/benny_nav.yaml](config/benny_nav.yaml).
 * Cel musi leżeć w arenie, najlepiej co najmniej 15 cm od krawędzi i od przeszkód; cel poza areną jest odrzucany.
 * Przeszkody muszą być wyższe niż lidar (~10 cm), inaczej nie trafią do mapy. W trakcie jednego kroku robot nie

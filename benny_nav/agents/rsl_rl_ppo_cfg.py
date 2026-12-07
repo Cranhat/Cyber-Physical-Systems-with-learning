@@ -1,35 +1,31 @@
 # SPDX-License-Identifier: MIT
-"""rsl_rl PPO runner configuration for the Benny navigation task (discrete / categorical policy)."""
+"""rsl_rl PPO config. The actor is recurrent (GRU) so it sticks to the side of an obstacle it already chose."""
 
 from __future__ import annotations
 
 from isaaclab.utils import configclass
 
-from isaaclab_rl.rsl_rl import RslRlMLPModelCfg, RslRlOnPolicyRunnerCfg, RslRlPpoAlgorithmCfg
-
-
-@configclass
-class CategoricalDistributionCfg(RslRlMLPModelCfg.DistributionCfg):
-    """Categorical output distribution (see ``benny_nav/categorical.py``)."""
-
-    class_name: str = "benny_nav.categorical:CategoricalDistribution"
-    num_classes: int = 3
+from isaaclab_rl.rsl_rl import RslRlMLPModelCfg, RslRlOnPolicyRunnerCfg, RslRlPpoAlgorithmCfg, RslRlRNNModelCfg
 
 
 @configclass
 class BennyNavPPORunnerCfg(RslRlOnPolicyRunnerCfg):
-    num_steps_per_env = 32  # 32 macro decisions per env per update
-    max_iterations = 1500
+    num_steps_per_env = 32  # also the truncated-BPTT length of the GRU
+    max_iterations = 2500
     save_interval = 50
     experiment_name = "benny_nav"
-    actor = RslRlMLPModelCfg(
-        hidden_dims=[256, 128, 64],
+    clip_actions = 1.0
+    actor = RslRlRNNModelCfg(
+        hidden_dims=[256, 128],
         activation="elu",
         obs_normalization=False,
-        distribution_cfg=CategoricalDistributionCfg(num_classes=3),
+        rnn_type="gru",
+        rnn_hidden_dim=256,
+        rnn_num_layers=1,
+        distribution_cfg=RslRlMLPModelCfg.GaussianDistributionCfg(init_std=0.6, std_type="log", std_range=(0.02, 1.5)),
     )
     critic = RslRlMLPModelCfg(
-        hidden_dims=[256, 128, 64],
+        hidden_dims=[512, 256, 128],
         activation="elu",
         obs_normalization=False,
     )
@@ -37,7 +33,7 @@ class BennyNavPPORunnerCfg(RslRlOnPolicyRunnerCfg):
         value_loss_coef=1.0,
         use_clipped_value_loss=True,
         clip_param=0.2,
-        entropy_coef=0.01,
+        entropy_coef=0.005,
         num_learning_epochs=5,
         num_mini_batches=4,
         learning_rate=3.0e-4,
