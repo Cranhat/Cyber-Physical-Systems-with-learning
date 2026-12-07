@@ -19,6 +19,7 @@
 #include "Env.hpp"
 #include "Tests/Tests.hpp"
 #include <cmath>
+#include <algorithm>
 
 static const char *TAG = "main";
 
@@ -51,6 +52,19 @@ uint8_t to_uint8t(uint32_t value)
     return static_cast<uint8_t>(value);
 }
 
+// Out of range value from NVS would abort on every boot, so it is clamped instead
+uint32_t to_pwmFrequency(const char *key, uint32_t value)
+{
+    constexpr uint32_t minPwmFrequency = 100;
+    constexpr uint32_t maxPwmFrequency = 60000;
+    const uint32_t clamped = std::clamp(value, minPwmFrequency, maxPwmFrequency);
+    if (clamped != value)
+    {
+        ESP_LOGW(TAG, "%s = %lu Hz out of range, using %lu Hz", key,
+                 static_cast<unsigned long>(value), static_cast<unsigned long>(clamped));
+    }
+    return clamped;
+}
 
 }
 void app_main()
@@ -68,22 +82,23 @@ void app_main()
         dataExchanger.connectToWifi();
     }
 
-    static Pwm pwm{10000};
-    static Leds leds{pwm}; // empty for now
-
-    gpio_install_isr_service(0);
-
     static ConfigurationReader reader;
     reader.readConfig();
 
+    static Pwm motorPwm{LEDC_TIMER_0, to_pwmFrequency("motorPwmFreq", reader.get("motorPwmFreq"))};
+    static Pwm ledPwm{LEDC_TIMER_1, to_pwmFrequency("ledPwmFreq", reader.get("ledPwmFreq"))};
+    static Leds leds{ledPwm};
+
+    gpio_install_isr_service(0);
+
     const auto leftWheelRadius = to_float(reader.get("leftWheelRad"));
-    static Encoder encoderLeft(1, 7, GPIO_NUM_1, GPIO_NUM_2, leftWheelRadius, 50.0F / 50.0F); // motor 1 {10, 11}, encoders A - 1, B - 2
-    static Motor motorLeft(GPIO_NUM_11, GPIO_NUM_10, encoderLeft, pwm);             // Motor 1
+    static Encoder encoderLeft(1, 7, GPIO_NUM_1, GPIO_NUM_2, leftWheelRadius, 50.0F / 50.0F);
+    static Motor motorLeft(GPIO_NUM_11, GPIO_NUM_10, encoderLeft, motorPwm);
 
     const auto rightWheelRadius = to_float(reader.get("rightWheelRad"));
     // Right motor is mirrored, so channels are swapped to count positive when driving forward
-    static Encoder encoderRight(2, 7, GPIO_NUM_5, GPIO_NUM_4, rightWheelRadius, 50.0F / 50.0F); // motor 2 {12, 13}, encoders A - 5, B - 4
-    static Motor motorRight(GPIO_NUM_12, GPIO_NUM_13, encoderRight, pwm);            // Motor 2
+    static Encoder encoderRight(2, 7, GPIO_NUM_5, GPIO_NUM_4, rightWheelRadius, 50.0F / 50.0F);
+    static Motor motorRight(GPIO_NUM_12, GPIO_NUM_13, encoderRight, motorPwm);
 
     static MotionEstimator motionEstimator{accelerometer, encoderLeft, encoderRight, reader};
     static MotorManager motorManager{motionEstimator, reader};
@@ -97,7 +112,6 @@ void app_main()
     dataExchanger.appendToSending(std::bind(&MotionEstimator::sendVelocity, &motionEstimator), motionEstimator.velocityData);
     dataExchanger.appendToSending(std::bind(&MotionEstimator::sendAngle, &motionEstimator), motionEstimator.angleData);
 
-    // Gyroscope bias is calibrated while robot stands still during delay below
     vTaskDelay(5000 / portTICK_PERIOD_MS);
 
     if (drivingTest){

@@ -6,9 +6,8 @@
 #include <cstdint>
 
 /*
-Keeps robot configuration (key -> uint32_t) in NVS, so values tuned on the robot survive reboot.
-readConfig() loads stored values on top of defaults. When nothing is stored yet, defaults are saved.
-Keys are at most NVS_KEY_NAME_MAX_SIZE - 1 (15) characters.
+Keeps robot configuration (key -> uint32_t) in NVS, so tuned values survive reboot.
+readConfig() loads stored values on top of defaults, saves defaults when nothing is stored.
 */
 class ConfigurationReader
 {

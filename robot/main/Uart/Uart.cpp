@@ -1,4 +1,4 @@
-#include "Uart.hpp"
+    #include "Uart.hpp"
 
 Uart::Uart(uint16_t TxPin, uint16_t RxPin, int baudRate, uint8_t* data, uint16_t dataSize)
     : data(data), dataSize(dataSize)
@@ -14,8 +14,6 @@ Uart::Uart(uint16_t TxPin, uint16_t RxPin, int baudRate, uint8_t* data, uint16_t
     uart_config.rx_flow_ctrl_thresh = 100;
     uart_config.source_clk = UART_SCLK_APB;
     uart_config.flags.allow_pd = false;
-    uart_config.flags.backup_before_sleep = false;
-    uart_config.rx_glitch_filt_thresh = 0;
 
     ESP_ERROR_CHECK(uart_param_config(uart_num, &uart_config));
     ESP_ERROR_CHECK(uart_set_pin(uart_num, TxPin, RxPin, -1, -1));
@@ -32,6 +30,11 @@ int Uart::receive()
 {
     size_t available = 0;
     uart_get_buffered_data_len(uart_num, &available);
+
+    if (available > dataSize)
+    {
+        available = dataSize;
+    }
 
     if (available > 0)
     {

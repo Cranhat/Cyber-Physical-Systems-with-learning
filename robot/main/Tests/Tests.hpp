@@ -22,7 +22,6 @@ namespace tests
 {
     constexpr const char *TAG = "Tests";
 
-    // Wheels lifted: each motor runs forward, then reverse, and encoder ticks are printed
     inline void motors(Motor &motorLeft, Motor &motorRight)
     {
         ESP_LOGI(TAG, "---motor test---");
@@ -44,9 +43,6 @@ namespace tests
         ESP_LOGI(TAG, "---motor test done---");
     }
 
-    // Motors stay off, robot is moved by hand and sensor directions are printed, never returns.
-    // Rotate robot clockwise by hand (seen from above): both headings must grow positive.
-    // Push robot forward by hand: both wheel distances and velocity must be positive.
     inline void sensors(Accelerometer &accelerometer, Encoder &encoderLeft, Encoder &encoderRight, ConfigurationReader &configReader)
     {
         const float wheelTrack = std::bit_cast<float>(configReader.get("wheelTrack"));
@@ -65,7 +61,7 @@ namespace tests
             float gyroZ = 0.0f;
             float accelForward = 0.0f;
             accelerometer.readMotion(gyroZ, accelForward);
-            gyroHeading += -1.0f * gyroZ * dt; // same gyroDirection as MotionEstimator
+            gyroHeading += -1.0f * gyroZ * dt;
             velocity += accelForward * dt;
 
             if (++sample % 10 == 0)
@@ -82,7 +78,6 @@ namespace tests
         }
     }
 
-    // Robot on the floor: rotates 45 deg clockwise, then 45 deg counter-clockwise, every sample is logged
     inline void rotation(MotorManager &motorManager)
     {
         ESP_LOGI(TAG, "---rotation test---");
@@ -94,7 +89,6 @@ namespace tests
         ESP_LOGI(TAG, "---rotation test done---");
     }
 
-    // Robot on the floor: drives 0.5 m, turns back, drives 0.5 m and turns back again
     inline void driving(MotorManager &motorManager)
     {
         motorManager.moveForDistance(0.5, normal);

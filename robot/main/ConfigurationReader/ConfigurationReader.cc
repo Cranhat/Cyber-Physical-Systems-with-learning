@@ -6,7 +6,6 @@
 
 static const char *TAG = "ConfigurationReader";
 
-
 ConfigurationReader::ConfigurationReader()
     : config(defaultConfig)
 {
@@ -120,7 +119,6 @@ esp_err_t ConfigurationReader::readConfig()
         nvs_entry_info_t info;
         nvs_entry_info(it, &info);
 
-        // Keys not in defaults are left from older firmware, they are ignored
         if (config.find(info.key) == config.end())
         {
             ESP_LOGW(TAG, "Ignoring unknown stored key '%s'", info.key);

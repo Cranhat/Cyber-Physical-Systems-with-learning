@@ -5,9 +5,8 @@
 #include <map>
 
 /*
-Stores multiple LEDs inside and allows [] access to them.
+Stores multiple LEDs and allows [] access to them.
 */
-
 class Leds
 {
 public:

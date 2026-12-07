@@ -7,14 +7,12 @@
 /*
 Reads gyroscope and accelerometer, offsets are calibrated at start.
 */
-
 class Accelerometer
 {
 public:
     Accelerometer(I2c &i2c);
     ~Accelerometer();
 
-    // Returns false when read failed, then previous values are given
     bool readMotion(float &gyroZ, float &accelForward);
 
 private:

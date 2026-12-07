@@ -125,7 +125,6 @@ bool MotorManager::rotateForAngle(float angleInDegrees, PowerMode powerMode)
     const int64_t leftStart = left.getEncoderTicks();
     const int64_t rightStart = right.getEncoderTicks();
 
-    // Used only inside settleZone, so its integral does not grow during the long saturated part
     Pid headingPid{Kp_rotation, Ki_rotation, Kd_rotation, maxDuty, controlDt};
     bool settling = false;
     Ramp ramp{powerMode, rampSteps};
@@ -164,15 +163,12 @@ bool MotorManager::rotateForAngle(float angleInDegrees, PowerMode powerMode)
             break;
         }
 
-        // Rotation duty, positive turns clockwise. Inside tolerance motors are off, so robot settles.
         const float rampDuty = ramp.duty();
         float rotationDuty = 0.0f;
         if (std::abs(error) >= headingTolerance)
         {
             if (std::abs(error) < settleZone)
             {
-                // Last degrees: heading PID, negative output turns back so overshoot is corrected.
-                // Duty is never below minRotationDuty, so motors still move
                 if (!settling)
                 {
                     headingPid.reset();
@@ -184,20 +180,17 @@ bool MotorManager::rotateForAngle(float angleInDegrees, PowerMode powerMode)
             }
             else
             {
-                // Same as straight moves: ramp up, slow down close to target, not below minRotationDuty
                 settling = false;
                 const float brakeDuty = std::max(minRotationDuty, Kp_rotationBrake * std::abs(error));
                 rotationDuty = std::copysign(std::min(rampDuty, brakeDuty), error);
             }
         }
 
-        // Pure rotation keeps sum of signed wheel distances at 0
         const int64_t translation = (left.getEncoderTicks() - leftStart) + (right.getEncoderTicks() - rightStart);
         const float balanceDuty = rotationDuty == 0.0f
                                       ? 0.0f
                                       : std::clamp(Kp_balance * static_cast<float>(translation), -maxBalanceDuty, maxBalanceDuty);
 
-        // Signed duty of each wheel, positive is forward
         const float leftDuty = rotationDuty - balanceDuty;
         const float rightDuty = -rotationDuty - balanceDuty;
         left.setDuty(leftDuty >= 0.0f, toDuty(std::abs(leftDuty)));
@@ -208,7 +201,7 @@ bool MotorManager::rotateForAngle(float angleInDegrees, PowerMode powerMode)
 
     stop();
 
-    vTaskDelay(pdMS_TO_TICKS(200)); // wait until stationary
+    vTaskDelay(pdMS_TO_TICKS(200));
     motionEstimator.setMotion(Motion::still);
     if (cancelled)
     {
@@ -237,8 +230,6 @@ bool MotorManager::driveToTargets(PowerMode powerMode)
         reached[motorNumber] = remaining == 0;
     }
 
-    // Wheel that is ahead is slowed down, the one behind sped up,
-    // so robot drives straight and both wheels reach their targets together
     Pid syncPid{Kp_sync, Ki_sync, Kd_sync, maxSyncDuty, moveDt};
 
     Ramp ramp{powerMode, rampSteps};
@@ -258,7 +249,6 @@ bool MotorManager::driveToTargets(PowerMode powerMode)
 
         const float rampDuty = ramp.duty();
 
-        // Wheel reached its target when it got to or past it in its direction
         bool allReached = true;
         float remainingSum = 0.0f;
         int movingCount = 0;
@@ -293,7 +283,6 @@ bool MotorManager::driveToTargets(PowerMode powerMode)
             break;
         }
 
-        // Slow down close to target, duty never goes below ramp or minDriveDuty
         const float brakeDuty = std::max(minDriveDuty, Kp_position * remainingSum / static_cast<float>(movingCount));
         const float baseDuty = std::min(rampDuty, brakeDuty);
 
@@ -314,7 +303,7 @@ bool MotorManager::driveToTargets(PowerMode powerMode)
         vTaskDelayUntil(&lastWakeTime, moveLoopDelay);
     }
 
-    vTaskDelay(pdMS_TO_TICKS(200)); // wait until stationary
+    vTaskDelay(pdMS_TO_TICKS(200));
     motionEstimator.setMotion(Motion::still);
     if (cancelled)
     {

@@ -3,7 +3,7 @@
 
 static const char *TAG = "PwmChannel";
 
-PwmChannel::PwmChannel(gpio_num_t portNumber, uint8_t duty)
+PwmChannel::PwmChannel(gpio_num_t portNumber, ledc_timer_t timer, uint8_t duty)
 {
     channel = reserveNextChannel();
     ledc_channel_config_t config = {
@@ -11,7 +11,7 @@ PwmChannel::PwmChannel(gpio_num_t portNumber, uint8_t duty)
         .speed_mode = LEDC_LOW_SPEED_MODE,
         .channel = channel,
         .intr_type = LEDC_INTR_DISABLE,
-        .timer_sel = LEDC_TIMER_0,
+        .timer_sel = timer,
         .duty = duty,
         .hpoint = 0,
         .sleep_mode = LEDC_SLEEP_MODE_KEEP_ALIVE,
@@ -48,9 +48,4 @@ void PwmChannel::changeDuty(uint8_t duty)
 {
     ledc_set_duty(LEDC_LOW_SPEED_MODE, channel, duty);
     ledc_update_duty(LEDC_LOW_SPEED_MODE, channel);
-}
-
-void PwmChannel::changeFrequency(uint32_t frequency)
-{
-    ledc_set_freq(LEDC_LOW_SPEED_MODE, LEDC_TIMER_0, frequency);
 }

@@ -4,9 +4,8 @@
 #include <driver/uart.h>
 
 /*
-Class to communicate rx and tx via uart.
+UART rx and tx communication.
 */
-
 class Uart
 {
 public:

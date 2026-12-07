@@ -20,7 +20,7 @@ enum State : uint32_t
 static_assert(sizeof(State) == 4);
 
 /*
-Class of robot itself.
+Robot itself.
 */
 class Robot
 {
@@ -28,14 +28,11 @@ public:
     Robot(DataExchanger &dataExchanger, Accelerometer &accelerometer, Leds &leds, Lidar &lidar, MotorManager &motorManager);
     ~Robot();
 
-    // Return false when move was cancelled
     bool moveForDistance(float distanceInMeters, PowerMode powerMode = slow);
     bool rotateForAngle(float angleInDegrees, PowerMode powerMode = slow);
     void stopMotors();
-    // Stops current move, safe to call from other tasks
     void cancelMove();
     void clearCancel();
-    // State is atomic, Debug is kept until reboot
     void setState(State newState);
     State getState() const;
 
