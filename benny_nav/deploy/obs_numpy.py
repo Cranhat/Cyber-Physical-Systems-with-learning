@@ -1,14 +1,11 @@
 # SPDX-License-Identifier: MIT
-"""NumPy implementation of the policy observation (deployment side).
-
-The training environment uses the batched torch twin in ``benny_nav/obs_torch.py``; ``tests/test_obs_equivalence.py``
-checks that both produce the same observation for the same grid / pose / goal. Keep the two files in sync: same
-operations, same order, float32 arithmetic.
-"""
+"""NumPy observation builder (deployment). Must stay in sync with ``benny_nav/obs_torch.py``
+(checked by ``tests/test_obs_equivalence.py``)."""
 
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 
 import numpy as np
 
@@ -18,8 +15,6 @@ _F = np.float32
 
 
 class GridSpec:
-    """Geometry of the canonical arena grid for an arena of size (size_x, size_y); defaults = trained contract."""
-
     def __init__(self, size_x: float = C.ARENA_SIZE_X, size_y: float = C.ARENA_SIZE_Y):
         self.size_x = float(size_x)
         self.size_y = float(size_y)
@@ -42,26 +37,48 @@ def _wrap_to_pi(a: float) -> float:
     return math.atan2(math.sin(a), math.cos(a))
 
 
-# ------------------------------------------------------------------------------------------------- arena mask
-
-
 def arena_outside_mask(spec: GridSpec = DEFAULT_SPEC) -> np.ndarray:
-    """(H, W) bool: True for canonical cells whose centre lies outside the arena rectangle (the virtual wall)."""
     return spec.outside.copy()
 
 
+def inflate_obstacles(grid: np.ndarray, spec: GridSpec = DEFAULT_SPEC, cells: int = C.INFLATE_CELLS) -> np.ndarray:
+    """Copy with occupied cells inside the arena dilated by ``cells`` (square kernel)."""
+    g = np.asarray(grid, dtype=np.int8).reshape(spec.h, spec.w).copy()
+    if cells <= 0:
+        return g
+    occ = (g >= C.OCC_THRESHOLD) & ~spec.outside
+    pad = np.pad(occ, cells, mode="constant", constant_values=False)
+    dil = np.zeros_like(occ)
+    for di in range(2 * cells + 1):
+        for dj in range(2 * cells + 1):
+            dil |= pad[di:di + spec.h, dj:dj + spec.w]
+    g[dil] = C.CELL_OCCUPIED
+    return g
+
+
 def apply_arena_mask(grid: np.ndarray, spec: GridSpec = DEFAULT_SPEC) -> np.ndarray:
-    """Copy of the canonical grid with every cell outside the arena set to 100 (occupied)."""
     g = np.asarray(grid, dtype=np.int8).reshape(spec.h, spec.w).copy()
     g[spec.outside] = C.CELL_OCCUPIED
     return g
 
 
-# ------------------------------------------------------------------------------------------------- frames
+def overlay_points(grid: np.ndarray, xs: np.ndarray, ys: np.ndarray, spec: GridSpec = DEFAULT_SPEC) -> np.ndarray:
+    """Copy with the cells containing the arena-frame points marked occupied."""
+    g = np.asarray(grid, dtype=np.int8).reshape(spec.h, spec.w).copy()
+    xs = np.asarray(xs, dtype=np.float64).reshape(-1)
+    ys = np.asarray(ys, dtype=np.float64).reshape(-1)
+    j = np.floor((xs - spec.origin_x) / spec.res).astype(np.int64)
+    i = np.floor((ys - spec.origin_y) / spec.res).astype(np.int64)
+    ok = (j >= 0) & (j < spec.w) & (i >= 0) & (i < spec.h)
+    g[i[ok], j[ok]] = C.CELL_OCCUPIED
+    return g
+
+
+def policy_grid(grid: np.ndarray, spec: GridSpec = DEFAULT_SPEC) -> np.ndarray:
+    return apply_arena_mask(inflate_obstacles(grid, spec), spec)
 
 
 def map_to_arena_xy(x: float, y: float, arena_cx: float, arena_cy: float, arena_yaw: float) -> tuple[float, float]:
-    """Map-frame point -> arena frame."""
     dx, dy = x - arena_cx, y - arena_cy
     c, s = math.cos(arena_yaw), math.sin(arena_yaw)
     return c * dx + s * dy, -s * dx + c * dy
@@ -83,27 +100,21 @@ def resample_to_arena_grid(
     arena_yaw: float = 0.0,
     spec: GridSpec = DEFAULT_SPEC,
 ) -> np.ndarray:
-    """Nearest-neighbour resampling of a SLAM ``OccupancyGrid`` into the canonical arena grid.
+    """Nearest-neighbour resampling of an ``OccupancyGrid`` (height, width) into the canonical arena grid.
 
-    Args:
-        grid: (height, width) int8 array, row-major like ``OccupancyGrid.data`` (row = y index, column = x index).
-        resolution, origin_x, origin_y, origin_yaw: ``OccupancyGrid.info`` (origin = pose of cell (0, 0)'s corner).
-        arena_cx, arena_cy, arena_yaw: arena rectangle centre / orientation in the map frame.
-
-    Returns:
-        (spec.h, spec.w) int8 canonical grid (NOT masked). Canonical cells outside the SLAM grid are -1 (unknown).
+    Cells not covered by the SLAM grid are unknown. The result is not masked.
     """
     g = np.asarray(grid).astype(np.int8)
     h_s, w_s = g.shape
     jj = np.arange(spec.w, dtype=np.float64)
     ii = np.arange(spec.h, dtype=np.float64)
-    ax = spec.origin_x + (jj[None, :] + 0.5) * spec.res  # (1, W)
-    ay = spec.origin_y + (ii[:, None] + 0.5) * spec.res  # (H, 1)
+    ax = spec.origin_x + (jj[None, :] + 0.5) * spec.res
+    ay = spec.origin_y + (ii[:, None] + 0.5) * spec.res
     ca, sa = math.cos(arena_yaw), math.sin(arena_yaw)
-    mx = arena_cx + ca * ax - sa * ay  # (H, W) map frame
+    mx = arena_cx + ca * ax - sa * ay
     my = arena_cy + sa * ax + ca * ay
     co, so = math.cos(origin_yaw), math.sin(origin_yaw)
-    gx = co * (mx - origin_x) + so * (my - origin_y)  # SLAM grid frame
+    gx = co * (mx - origin_x) + so * (my - origin_y)
     gy = -so * (mx - origin_x) + co * (my - origin_y)
     j_s = np.floor(gx / resolution).astype(np.int64)
     i_s = np.floor(gy / resolution).astype(np.int64)
@@ -113,19 +124,13 @@ def resample_to_arena_grid(
     return out
 
 
-# ------------------------------------------------------------------------------------------------- virtual LiDAR
-
 _RAY_OFFSETS = (np.arange(C.NUM_RAYS, dtype=np.float32) * _F(C.RAY_SPACING_RAD)).astype(_F)
 _RAY_S = (np.arange(1, C.RAY_NUM_SAMPLES + 1, dtype=np.float32) * _F(C.RAY_STEP)).astype(_F)
 
 
 def virtual_lidar(masked_grid: np.ndarray, x: float, y: float, yaw: float, spec: GridSpec = DEFAULT_SPEC) -> np.ndarray:
-    """72 normalised ranges ray-marched on an arena-masked canonical grid from pose (x, y, yaw) in the arena frame.
-
-    Ray k points at yaw + k * 5 deg (CCW). Sample points are RAY_STEP * (1..RAY_NUM_SAMPLES) from the robot; the range
-    is the distance of the first sample in a cell with value >= OCC_THRESHOLD (or outside the grid), else RAY_D_MAX.
-    """
-    ang = _F(yaw) + _RAY_OFFSETS  # (R,)
+    """(NUM_RAYS,) normalised ranges ray-marched on a masked grid; outside the grid counts as a hit."""
+    ang = _F(yaw) + _RAY_OFFSETS
     c = np.cos(ang).astype(_F)
     s = np.sin(ang).astype(_F)
     px = _F(x) + _RAY_S[None, :] * c[:, None]  # (R, S)
@@ -142,31 +147,19 @@ def virtual_lidar(masked_grid: np.ndarray, x: float, y: float, yaw: float, spec:
     return (rng / _F(C.RAY_D_MAX)).astype(_F)
 
 
-# ------------------------------------------------------------------------------------------------- observation
-
-
 def build_observation(
     grid: np.ndarray,
     pose: tuple[float, float, float],
     goal_xy: tuple[float, float],
     velocity: tuple[float, float] = (0.0, 0.0),
     heading_yaw: float | None = None,
-    prev_action: int | None = None,
+    prev_action: Sequence[float] | None = None,
     spec: GridSpec = DEFAULT_SPEC,
 ) -> np.ndarray:
-    """Policy observation (OBS_DIM,) float32. All poses in the ARENA frame.
-
-    Args:
-        grid: canonical (spec.h, spec.w) int8 grid, NOT masked (the arena mask is applied here).
-        pose: robot (x, y, yaw) [m, m, rad].
-        goal_xy: goal (x, y) [m].
-        velocity: (v [m/s], w [rad/s CCW]).
-        heading_yaw: yaw used for the heading feature (defaults to pose yaw).
-        prev_action: previously executed action id (0/1/2) or None for the first decision.
-    """
+    """(OBS_DIM,) observation, arena frame. ``grid`` is not yet inflated / masked; ``prev_action`` is the executed
+    (rotation [deg], move [m]) or None for the first decision."""
     x, y, yaw = (float(v) for v in pose)
-    masked = apply_arena_mask(grid, spec)
-    rays = virtual_lidar(masked, x, y, yaw, spec)
+    rays = virtual_lidar(policy_grid(grid, spec), x, y, yaw, spec)
 
     dx = float(goal_xy[0]) - x
     dy = float(goal_xy[1]) - y
@@ -180,9 +173,10 @@ def build_observation(
     v, w = float(velocity[0]), float(velocity[1])
     vel = np.clip(np.array([v / C.V_NORM, w / C.W_NORM], dtype=_F), -C.VEL_CLIP, C.VEL_CLIP)
 
-    prev = np.zeros(C.NUM_ACTIONS, dtype=_F)
-    if prev_action is not None and 0 <= int(prev_action) < C.NUM_ACTIONS:
-        prev[int(prev_action)] = 1.0
+    if prev_action is None:
+        prev = np.zeros(C.ACTION_DIM, dtype=_F)
+    else:
+        prev = np.array([float(prev_action[0]) / C.ROTATE_MAX_DEG, float(prev_action[1]) / C.MOVE_MAX_M], dtype=_F)
 
     obs = np.concatenate([rays, goal, heading, vel, prev]).astype(_F)
     assert obs.shape == (C.OBS_DIM,)

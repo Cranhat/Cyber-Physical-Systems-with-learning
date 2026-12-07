@@ -8,12 +8,15 @@ otherwise short episodes (fast successes / early collisions) would be over-repre
     ~/Omniverse/isaacsim-6.2/python.sh scripts/benny_eval.py --checkpoint latest --episodes 1000 --num_envs 1000
     # same policy, commands executed by the PhysX closed-loop wheel controller instead of the kinematic model
     ~/Omniverse/isaacsim-6.2/python.sh scripts/benny_eval.py --checkpoint latest --motion_model physics --num_envs 500 --episodes 500
+    # fixed scenario: a standing book across the A-B segment (also: wall, cluster, random), no extra obstacles
+    ~/Omniverse/isaacsim-6.2/python.sh scripts/benny_eval.py --checkpoint latest --scenario book --set scenario_max_extra=0
     # stress test: doubled motion errors, staler maps
     ~/Omniverse/isaacsim-6.2/python.sh scripts/benny_eval.py --checkpoint latest --set move_scale_std=0.1 map_update_prob=0.5
     # GUI (few envs, slowed down)
     ~/Omniverse/isaacsim-6.2/python.sh scripts/benny_eval.py --viz kit --num_envs 4 --episodes 100000 --step_sleep 0.4
 
-The policy acts deterministically (arg-max over the 3 action logits).
+The policy acts deterministically (mean of the Gaussian). Reported per episode: outcome, decisions, minimum clearance to
+obstacles (robot centre to obstacle surface, along the moves) and the estimated real time (decision time model).
 """
 
 import argparse
@@ -52,6 +55,11 @@ from isaaclab_rl.rsl_rl import (  # noqa: E402
 )
 from isaaclab_tasks.utils import resolve_task_config, setup_preset_cli  # noqa: E402
 
+from benny_nav.deploy import contract as C  # noqa: E402
+
+# benny_nav_env.SCENARIO_NAMES (not imported here: the env module needs the simulation app; checked after start-up)
+SCENARIO_NAMES = ("random", "book", "wall", "cluster")
+
 KEYS = ("success", "collision", "out_of_bounds", "fell", "time_out")
 MODES = ("empty", "partial", "full")
 
@@ -76,6 +84,8 @@ def main() -> int:
     parser.add_argument("--level", type=int, default=None, help="Curriculum level to evaluate (default: hardest).")
     parser.add_argument("--motion_model", choices=["kinematic", "physics"], default=None)
     parser.add_argument("--reveal", choices=["mixed", "empty", "full"], default="mixed", help="Start-map mode.")
+    parser.add_argument("--scenario", choices=["mixed", *SCENARIO_NAMES], default="mixed",
+                        help="Obstacle layout: mixed = training mix, random, or a fixed book / wall / cluster across A-B.")
     parser.add_argument("--seed", type=int, default=None)
     parser.add_argument("--set", nargs="*", default=[], metavar="KEY=VALUE",
                         help="Override env cfg fields, e.g. --set map_update_prob=0.5 move_scale_std=0.1 (stress tests).")
@@ -106,6 +116,8 @@ def main() -> int:
             env_cfg.reveal_probs = (1.0, 0.0, 0.0)
         elif args_cli.reveal == "full":
             env_cfg.reveal_probs = (0.0, 0.0, 1.0)
+        if args_cli.scenario != "mixed":
+            env_cfg.scenario_probs = tuple(float(nm == args_cli.scenario) for nm in SCENARIO_NAMES)
         for item in args_cli.set:
             key, val = item.split("=", 1)
             old = getattr(env_cfg, key)  # raises for unknown keys
@@ -122,6 +134,7 @@ def main() -> int:
         env = create_isaaclab_env(args_cli.task, env_cfg, args_cli, convert_marl_to_single_agent=False)
         cleanup.callback(lambda: close_env(env))
         u = env.unwrapped
+        assert tuple(sys.modules[type(u).__module__].SCENARIO_NAMES) == SCENARIO_NAMES
         env = RslRlVecEnvWrapper(env, clip_actions=agent_cfg.clip_actions)
         runner = create_rsl_rl_runner(env, agent_cfg)
         runner.load(resume_path)
@@ -140,6 +153,10 @@ def main() -> int:
         counted = torch.zeros(u.num_envs, dtype=torch.bool, device=u.device)
         stats = {m: {k: 0 for k in (*KEYS, "episodes")} for m in MODES}
         steps_success = {m: [] for m in MODES}
+        min_clear: list[float] = []
+        time_success: list[float] = []
+        rot_abs: list[float] = []
+        move_len: list[float] = []
         orig_reset = u._reset_idx
 
         def spy_reset(env_ids):
@@ -164,6 +181,8 @@ def main() -> int:
                         stats[m][k] += int((flags[k] & sel).sum())
                     ok = sel & flags["success"]
                     steps_success[m].extend(u.episode_length_buf[ended[ok]].float().tolist())
+                min_clear.extend(u._ep_min_clear[ended].clamp(max=2.0).tolist())
+                time_success.extend(u._ep_time[ended[flags["success"]]].tolist())
             return orig_reset(env_ids)
 
         u._reset_idx = spy_reset
@@ -174,7 +193,11 @@ def main() -> int:
         t0 = time.time()
         with torch.inference_mode():
             while int(counted.sum()) < target:
-                obs, _, dones, _ = env.step(policy(obs))
+                actions = policy(obs)
+                live = ~counted
+                obs, _, dones, _ = env.step(actions)
+                rot_abs.extend(u._last_act[live, 0].abs().tolist())
+                move_len.extend(u._last_act[live, 1].tolist())
                 policy.reset(dones)
                 if args_cli.step_sleep > 0:
                     time.sleep(args_cli.step_sleep)
@@ -195,6 +218,18 @@ def main() -> int:
         for m in MODES:
             if stats[m]["episodes"]:
                 show(m, stats[m], steps_success[m])
+        mc = torch.tensor(min_clear) if min_clear else torch.zeros(1)
+        ts = torch.tensor(time_success) if time_success else torch.zeros(1)
+        ra = torch.tensor(rot_abs) if rot_abs else torch.zeros(1)
+        ml = torch.tensor(move_len) if move_len else torch.zeros(1)
+        print(f"[eval] scenario {args_cli.scenario}: min obstacle clearance per episode (robot centre): median "
+              f"{mc.median():.3f} m, 10% quantile {mc.quantile(0.1):.3f} m, below 0.15 m in "
+              f"{100 * (mc < 0.15).float().mean():.1f} % of the episodes")
+        print(f"[eval] estimated real time to the goal (decision time model): mean {ts.mean():.1f} s, "
+              f"median {ts.median():.1f} s")
+        print(f"[eval] decisions: |rotation| mean {ra.mean():.0f} deg (none in {100 * (ra == 0).float().mean():.0f} %), "
+              f"move mean {ml.mean():.2f} m (none in {100 * (ml == 0).float().mean():.0f} %, >= 0.4 m in "
+              f"{100 * (ml >= 0.4).float().mean():.0f} %)")
         if args_cli.json:
             out = {
                 "checkpoint": resume_path,
@@ -205,6 +240,16 @@ def main() -> int:
                 "by_start_map": stats,
                 "mean_decisions_to_goal": {m: (sum(v) / len(v) if v else None) for m, v in steps_success.items()},
                 "mean_decisions_to_goal_all": sum(all_steps) / len(all_steps) if all_steps else None,
+                "scenario": args_cli.scenario,
+                "min_clearance_median": float(mc.median()),
+                "min_clearance_q10": float(mc.quantile(0.1)),
+                "min_clearance_below_0.15": float((mc < 0.15).float().mean()),
+                "time_to_goal_mean_s": float(ts.mean()),
+                "time_to_goal_median_s": float(ts.median()),
+                "rotation_abs_mean_deg": float(ra.mean()),
+                "move_mean_m": float(ml.mean()),
+                "rotation_none_frac": float((ra == 0).float().mean()),
+                "move_none_frac": float((ml == 0).float().mean()),
             }
             Path(args_cli.json).parent.mkdir(parents=True, exist_ok=True)
             Path(args_cli.json).write_text(json.dumps(out, indent=2))

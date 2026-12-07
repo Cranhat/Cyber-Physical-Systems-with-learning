@@ -1,11 +1,8 @@
 # SPDX-License-Identifier: MIT
-"""Deployment module for the Benny navigation policy (ROS / Isaac / torch independent: numpy + onnxruntime).
-
-See DEPLOY.md (in Polish) for the integration guide.
-"""
+"""Deployment of the Benny navigation policy; needs only numpy + onnxruntime. See DEPLOY.md."""
 
 from . import config, contract
-from .decider import BennyDecider, Decision, MapInfo
+from .decider import BennyDecider, Decision, MapInfo, scan_to_points
 from .obs_numpy import build_observation, resample_to_arena_grid, virtual_lidar
 
 __all__ = [
@@ -16,5 +13,6 @@ __all__ = [
     "config",
     "contract",
     "resample_to_arena_grid",
+    "scan_to_points",
     "virtual_lidar",
 ]

@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: MIT
-"""Categorical output distribution for ``rsl_rl`` (discrete actions with the stock PPO runner).
+"""Categorical action distribution for rsl_rl (discrete-action policies v1 / v2; unused by the current policy).
 
-rsl_rl 5.x only ships Gaussian / Heteroscedastic / Beta distributions, but the actor's output distribution is
-pluggable via ``distribution_cfg["class_name"]``. This class makes the actor output ``num_classes`` logits and
-samples ONE integer action per environment, returned as a ``(N, 1)`` float tensor so that the unmodified
-``RslRlVecEnvWrapper`` / rollout storage (which expect a ``(N, num_actions)`` tensor with ``num_actions = 1``) work.
+Samples one integer action per env, returned as an ``(N, 1)`` float tensor so the stock rollout storage works.
 """
 
 from __future__ import annotations
@@ -16,16 +13,14 @@ from torch.distributions import Categorical
 from rsl_rl.modules.distribution import Distribution
 
 
-class _ArgmaxOutput(nn.Module):
-    """Export friendly deterministic output: ``argmax`` of the logits as a float column."""
+class _LogitsOutput(nn.Module):
+    """Exports the raw logits so the deployment side can fall back to the next-best action."""
 
     def forward(self, mlp_output: torch.Tensor) -> torch.Tensor:
-        return torch.argmax(mlp_output, dim=-1, keepdim=True).to(mlp_output.dtype)
+        return mlp_output
 
 
 class CategoricalDistribution(Distribution):
-    """Categorical policy head. ``output_dim`` is the env action dim (1); ``num_classes`` the number of primitives."""
-
     def __init__(self, output_dim: int = 1, num_classes: int = 4) -> None:
         super().__init__(output_dim)
         if output_dim != 1:
@@ -34,8 +29,6 @@ class CategoricalDistribution(Distribution):
         self._distribution: Categorical | None = None
         self._logits: torch.Tensor | None = None
         Categorical.set_default_validate_args(False)
-
-    # ---- sampling -------------------------------------------------------------------------------------------
 
     def update(self, mlp_output: torch.Tensor) -> None:
         self._logits = torch.log_softmax(mlp_output, dim=-1)
@@ -48,9 +41,7 @@ class CategoricalDistribution(Distribution):
         return torch.argmax(mlp_output, dim=-1, keepdim=True).to(mlp_output.dtype)
 
     def as_deterministic_output_module(self) -> nn.Module:
-        return _ArgmaxOutput()
-
-    # ---- statistics -----------------------------------------------------------------------------------------
+        return _LogitsOutput()
 
     @property
     def input_dim(self) -> int:
@@ -88,7 +79,6 @@ class CategoricalDistribution(Distribution):
         return (old_logp.exp() * (old_logp - new_logp)).sum(dim=-1)
 
     def init_mlp_weights(self, mlp: nn.Module) -> None:
-        """Near-uniform initial policy: small gain on the logits layer."""
         last = mlp[-1]
         nn.init.orthogonal_(last.weight, gain=0.01)  # type: ignore[arg-type]
         nn.init.zeros_(last.bias)  # type: ignore[arg-type]

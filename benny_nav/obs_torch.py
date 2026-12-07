@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: MIT
-"""Batched torch implementation of the policy observation (training side).
-
-Twin of ``benny_nav/deploy/obs_numpy.py`` (deployment side); ``benny_nav/deploy/tests/test_obs_equivalence.py``
-checks that both give the same observation. Keep them in sync: same operations, same order, float32 arithmetic.
-"""
+"""Batched torch observation builder (training). Must stay in sync with ``deploy/obs_numpy.py``
+(checked by ``deploy/tests/test_obs_equivalence.py``)."""
 
 from __future__ import annotations
 
@@ -13,7 +10,7 @@ from .deploy import contract as C
 
 
 def arena_outside_mask(device: torch.device | str) -> torch.Tensor:
-    """(H, W) bool: canonical cells whose centre lies outside the arena rectangle (the virtual wall)."""
+    """(H, W) bool: cells whose centre lies outside the arena."""
     jj = torch.arange(C.GRID_W, dtype=torch.float64, device=device)
     ii = torch.arange(C.GRID_H, dtype=torch.float64, device=device)
     cx = C.GRID_ORIGIN_X + (jj + 0.5) * C.GRID_RES
@@ -24,8 +21,6 @@ def arena_outside_mask(device: torch.device | str) -> torch.Tensor:
 
 
 class VirtualLidar:
-    """Ray marching of NUM_RAYS CCW rays on a batch of arena-masked canonical grids."""
-
     def __init__(self, device: torch.device | str):
         self.device = device
         self.outside = arena_outside_mask(device)
@@ -37,11 +32,20 @@ class VirtualLidar:
         ).to(device)
 
     def mask(self, grid: torch.Tensor) -> torch.Tensor:
-        """(N, H, W) int8 -> copy with the outside of the arena set to 100."""
         return torch.where(self.outside.unsqueeze(0), torch.full_like(grid, C.CELL_OCCUPIED), grid)
 
+    def inflate(self, grid: torch.Tensor, cells: int = C.INFLATE_CELLS) -> torch.Tensor:
+        if cells <= 0:
+            return grid
+        occ = ((grid >= C.OCC_THRESHOLD) & ~self.outside.unsqueeze(0)).to(torch.float32).unsqueeze(1)
+        dil = torch.nn.functional.max_pool2d(occ, kernel_size=2 * cells + 1, stride=1, padding=cells).squeeze(1) > 0.5
+        return torch.where(dil, torch.full_like(grid, C.CELL_OCCUPIED), grid)
+
+    def policy_grid(self, grid: torch.Tensor) -> torch.Tensor:
+        return self.mask(self.inflate(grid))
+
     def ranges(self, masked_grid: torch.Tensor, pose: torch.Tensor) -> torch.Tensor:
-        """Normalised ranges (N, NUM_RAYS) from poses (N, 3) = (x, y, yaw) in the arena frame."""
+        """Normalised ranges (N, NUM_RAYS) from poses (N, 3) = (x, y, yaw)."""
         n = pose.shape[0]
         ang = pose[:, 2:3].float() + self.offsets.unsqueeze(0)  # (N, R)
         c = torch.cos(ang)
@@ -69,17 +73,9 @@ def build_observation(
     heading_yaw: torch.Tensor,
     prev_action: torch.Tensor,
 ) -> torch.Tensor:
-    """Batched observation (N, OBS_DIM). All in the arena frame.
-
-    Args:
-        grid: (N, H, W) int8 canonical grids, NOT masked.
-        pose: (N, 3) robot (x, y, yaw) as seen by the policy.
-        goal_xy: (N, 2).
-        velocity: (N, 2) = (v, w).
-        heading_yaw: (N,) yaw for the heading feature.
-        prev_action: (N,) long, -1 = none (all-zeros one-hot).
-    """
-    rays = lidar.ranges(lidar.mask(grid), pose)
+    """(N, OBS_DIM) observations, arena frame. ``grid`` is not yet inflated / masked; ``prev_action`` is the
+    executed (rotation [deg], move [m])."""
+    rays = lidar.ranges(lidar.policy_grid(grid), pose)
     pose = pose.float()
     rel = goal_xy.float() - pose[:, :2]
     dist = torch.linalg.norm(rel, dim=-1)
@@ -90,7 +86,5 @@ def build_observation(
     )
     heading = torch.stack([torch.sin(heading_yaw.float()), torch.cos(heading_yaw.float())], dim=-1)
     vel = torch.stack([velocity[:, 0] / C.V_NORM, velocity[:, 1] / C.W_NORM], dim=-1).clamp(-C.VEL_CLIP, C.VEL_CLIP)
-    valid = (prev_action >= 0) & (prev_action < C.NUM_ACTIONS)
-    prev = torch.nn.functional.one_hot(prev_action.clamp(0, C.NUM_ACTIONS - 1), C.NUM_ACTIONS).float()
-    prev = prev * valid.unsqueeze(-1).float()
+    prev = torch.stack([prev_action[:, 0].float() / C.ROTATE_MAX_DEG, prev_action[:, 1].float() / C.MOVE_MAX_M], dim=-1)
     return torch.cat([rays, goal, heading, vel, prev], dim=-1)

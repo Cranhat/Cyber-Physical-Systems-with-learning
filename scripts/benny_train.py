@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Train Benny A->B navigation (rsl_rl PPO, categorical policy) in Isaac Lab 3.0.
+"""Train Benny A->B navigation (rsl_rl PPO, recurrent Gaussian policy, continuous rotate-then-move) in Isaac Lab 3.0.
 
 Run from the repo root in fish (no conda, clean env), e.g.::
 
     conda deactivate
     set -e PYTHONPATH
     set -e LD_LIBRARY_PATH
-    ~/Omniverse/isaacsim-6.2/python.sh scripts/benny_train.py --num_envs 2048 --max_iterations 1500
+    ~/Omniverse/isaacsim-6.2/python.sh scripts/benny_train.py --num_envs 2048 --max_iterations 2500 --run_name v3
 
 Extra arguments are forwarded to the Isaac Lab ``rsl_rl`` training backend (``--max_iterations``, ``--seed``,
 ``--checkpoint``, ``--run_name`` ...).
